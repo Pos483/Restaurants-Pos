@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react';
-import { Plus, Trash2, Wallet, IndianRupee } from 'lucide-react';
+import { Plus, Trash2, Wallet, IndianRupee, Download, FileText } from 'lucide-react';
 import { DBExpense } from '../../db/types';
 import { db } from '../../db';
 import { useToast } from '../Toast';
@@ -8,9 +8,11 @@ import { fastFormatDate } from '../../utils/reportHelpers';
 
 interface ExpensesTabProps {
   rangeExpenses: DBExpense[];
+  onDownloadCSV?: () => void;
+  onDownloadPDF?: () => void;
 }
 
-export default function ExpensesTab({ rangeExpenses }: ExpensesTabProps) {
+export default function ExpensesTab({ rangeExpenses, onDownloadCSV, onDownloadPDF }: ExpensesTabProps) {
   const { showToast } = useToast();
   const [showAddExpense, setShowAddExpense] = useState(false);
   const [deletingExpenseId, setDeletingExpenseId] = useState<string | null>(null);
@@ -24,6 +26,24 @@ export default function ExpensesTab({ rangeExpenses }: ExpensesTabProps) {
 
   const totalExpenses = useMemo(() => {
     return (rangeExpenses || []).reduce((sum, e) => sum + e.amount, 0);
+  }, [rangeExpenses]);
+
+  // Group expenses by date with date totals
+  const expensesGroupedByDate = useMemo(() => {
+    const groups: Record<string, { dateStr: string; timestamp: number; total: number; items: DBExpense[] }> = {};
+    (rangeExpenses || []).forEach(exp => {
+      const d = fastFormatDate(exp.timestamp);
+      if (!groups[d]) {
+        groups[d] = { dateStr: d, timestamp: exp.timestamp, total: 0, items: [] };
+      }
+      groups[d].items.push(exp);
+      groups[d].total += exp.amount;
+      if (exp.timestamp > groups[d].timestamp) {
+        groups[d].timestamp = exp.timestamp;
+      }
+    });
+
+    return Object.values(groups).sort((a, b) => b.timestamp - a.timestamp);
   }, [rangeExpenses]);
 
   // Expenses Payment Method breakdown
@@ -104,17 +124,41 @@ export default function ExpensesTab({ rangeExpenses }: ExpensesTabProps) {
       
       {/* List block */}
       <div className="lg:col-span-2 bg-white dark:bg-slate-900/80 p-6 rounded-3xl border border-gray-100 dark:border-slate-800/80 flex flex-col overflow-hidden min-h-[50vh] lg:min-h-0">
-        <div className="flex justify-between items-center border-b border-gray-50 dark:border-slate-800/80 pb-4 shrink-0">
+        <div className="flex justify-between items-center border-b border-gray-50 dark:border-slate-800/80 pb-4 shrink-0 flex-wrap gap-2">
           <div>
             <h2 className="text-lg font-black text-gray-800 dark:text-slate-100">Expense Tracker</h2>
-            <p className="text-xs text-gray-400 dark:text-slate-500 font-bold uppercase mt-1">Range Expenses Log</p>
+            <p className="text-xs text-gray-400 dark:text-slate-500 font-bold uppercase mt-1">Range Expenses Log ({rangeExpenses.length})</p>
           </div>
-          <button 
-            onClick={() => setShowAddExpense(true)}
-            className="py-3 px-5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-2xl font-black text-xs shadow-md flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-purple-100 dark:shadow-none"
-          >
-            <Plus size={15} /> Log Expenses (Bulk)
-          </button>
+          <div className="flex items-center gap-2">
+            {onDownloadCSV && (
+              <button 
+                type="button"
+                onClick={onDownloadCSV}
+                disabled={rangeExpenses.length === 0}
+                className="py-2.5 px-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:pointer-events-none text-white rounded-2xl font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                title="Download Expense CSV"
+              >
+                <Download size={14} /> CSV
+              </button>
+            )}
+            {onDownloadPDF && (
+              <button 
+                type="button"
+                onClick={onDownloadPDF}
+                disabled={rangeExpenses.length === 0}
+                className="py-2.5 px-3.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 disabled:opacity-50 disabled:pointer-events-none text-white rounded-2xl font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-purple-100 dark:shadow-none"
+                title="Download Expense PDF"
+              >
+                <FileText size={14} /> PDF
+              </button>
+            )}
+            <button 
+              onClick={() => setShowAddExpense(true)}
+              className="py-2.5 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-2xl font-black text-xs shadow-md flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shadow-purple-100 dark:shadow-none"
+            >
+              <Plus size={15} /> Log Expenses (Bulk)
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-auto mt-4 pr-1">
@@ -124,27 +168,44 @@ export default function ExpensesTab({ rangeExpenses }: ExpensesTabProps) {
               <p className="text-sm font-black">No expenses logged for this range.</p>
             </div>
           ) : (
-            <div className="flex flex-col gap-2.5">
-              {rangeExpenses.map((exp) => (
-                <div key={exp.id} className="flex items-center justify-between p-4 bg-gray-50/50 dark:bg-slate-900/40 rounded-2xl hover:bg-gray-50 dark:hover:bg-slate-900/80 transition-all border border-gray-100/50 dark:border-slate-800/40">
-                  <div className="min-w-0">
-                    <div className="font-black text-gray-800 dark:text-slate-200 text-sm truncate">{exp.note || 'Expense'}</div>
-                    <div className="text-xs text-gray-400 dark:text-slate-500 font-bold mt-1.5 uppercase bg-gray-100 dark:bg-slate-800 px-2 py-0.5 rounded-full inline-block">
-                      {exp.paymentMethod}
-                    </div>
-                    <div className="text-[10px] text-gray-400 dark:text-slate-500 font-semibold mt-1">
-                      Date: {fastFormatDate(exp.timestamp)}
-                    </div>
+            <div className="flex flex-col gap-4">
+              {expensesGroupedByDate.map((group) => (
+                <div key={group.dateStr} className="flex flex-col gap-2.5 bg-gray-50/50 dark:bg-slate-900/40 p-3.5 rounded-2xl border border-gray-100/80 dark:border-slate-800/60">
+                  {/* Date Header with Date Total */}
+                  <div className="flex items-center justify-between pb-2 border-b border-gray-200/50 dark:border-slate-800/50">
+                    <span className="font-black text-xs text-gray-800 dark:text-slate-200 flex items-center gap-1.5">
+                      📅 {group.dateStr}
+                      <span className="text-[10px] font-bold text-gray-400 dark:text-slate-500">
+                        ({group.items.length} {group.items.length === 1 ? 'entry' : 'entries'})
+                      </span>
+                    </span>
+                    <span className="text-xs font-black text-rose-500 bg-rose-50 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/40 px-2.5 py-0.5 rounded-lg">
+                      Daily Total: ₹{group.total.toFixed(2)}
+                    </span>
                   </div>
-                  <div className="flex items-center gap-4 shrink-0">
-                    <span className="font-black text-sm text-rose-500">₹{exp.amount.toFixed(2)}</span>
-                    <button 
-                      onClick={() => setDeletingExpenseId(exp.id)}
-                      className="p-2 text-gray-400 hover:text-red-500 rounded-xl transition-all cursor-pointer active:scale-95 hover:bg-red-50 dark:hover:bg-red-950/20"
-                      title="Delete Expense"
-                    >
-                      <Trash2 size={15} />
-                    </button>
+
+                  {/* Expense items for this date */}
+                  <div className="flex flex-col gap-2">
+                    {[...group.items].sort((a, b) => b.timestamp - a.timestamp).map((exp) => (
+                      <div key={exp.id} className="flex items-center justify-between p-3.5 bg-white dark:bg-slate-800/60 rounded-xl hover:bg-gray-50/80 dark:hover:bg-slate-800 transition-all border border-gray-100 dark:border-slate-700/40">
+                        <div className="min-w-0">
+                          <div className="font-black text-gray-800 dark:text-slate-200 text-sm truncate">{exp.note || 'Expense'}</div>
+                          <div className="text-xs text-gray-400 dark:text-slate-500 font-bold mt-1 uppercase bg-gray-100 dark:bg-slate-700 px-2 py-0.5 rounded-full inline-block">
+                            {exp.paymentMethod}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-4 shrink-0">
+                          <span className="font-black text-sm text-rose-500">₹{exp.amount.toFixed(2)}</span>
+                          <button 
+                            onClick={() => setDeletingExpenseId(exp.id)}
+                            className="p-2 text-gray-400 hover:text-red-500 rounded-xl transition-all cursor-pointer active:scale-95 hover:bg-red-50 dark:hover:bg-red-950/20"
+                            title="Delete Expense"
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
               ))}

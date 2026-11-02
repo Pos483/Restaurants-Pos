@@ -207,7 +207,14 @@ export default function Reports() {
     return groups;
   }, [filteredBills, formatDate]);
 
-  const isExportDisabled = isStatsLoading || filteredBills.length === 0;
+  const isBillExportDisabled = isStatsLoading || filteredBills.length === 0;
+  const isExpensesExportDisabled = isStatsLoading || rangeExpenses.length === 0;
+  const isPnLExportDisabled = isStatsLoading || (filteredBills.length === 0 && rangeExpenses.length === 0);
+  const isExportDisabled = activeTab === 'expenses'
+    ? isExpensesExportDisabled
+    : activeTab === 'closing'
+    ? (filteredBills.length === 0 && rangeExpenses.length === 0)
+    : isBillExportDisabled;
 
   const handlePrintClosingReport = async () => {
     try {
@@ -240,7 +247,7 @@ export default function Reports() {
   };
 
   const downloadBlob = (content: string, prefix: string) => {
-    const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(["\uFEFF" + content], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.setAttribute("href", url);
@@ -288,7 +295,68 @@ export default function Reports() {
       Object.entries(hourlyStats).sort((a, b) => a[0].localeCompare(b[0])).forEach(([hour, stats]: any) => {
         csvContent += `"${hour}",${stats.orders},${stats.sales}\n`;
       });
+    } else if (activeTab === 'expenses') {
+      if (rangeExpenses.length === 0) {
+        showToast("No expenses logged for this range to export.", "info");
+        return;
+      }
+      csvContent += "Date,Description / Note,Category,Payment Method,Amount (Rs)\n";
+
+      // Group expenses by date
+      const groupedByDate: Record<string, { items: typeof rangeExpenses; total: number; timestamp: number }> = {};
+      rangeExpenses.forEach(exp => {
+        const d = formatDate(exp.timestamp);
+        if (!groupedByDate[d]) {
+          groupedByDate[d] = { items: [], total: 0, timestamp: exp.timestamp };
+        }
+        groupedByDate[d].items.push(exp);
+        groupedByDate[d].total += exp.amount;
+        if (exp.timestamp > groupedByDate[d].timestamp) {
+          groupedByDate[d].timestamp = exp.timestamp;
+        }
+      });
+
+      const sortedDates = Object.entries(groupedByDate).sort((a, b) => b[1].timestamp - a[1].timestamp);
+
+      sortedDates.forEach(([date, group]) => {
+        const items = [...group.items].sort((a, b) => b.timestamp - a.timestamp);
+        items.forEach(exp => {
+          const note = (exp.note || 'Expense').replace(/"/g, '""');
+          const cat = (exp.category || 'Others').replace(/"/g, '""');
+          const pm = (exp.paymentMethod || 'Cash').replace(/"/g, '""');
+          csvContent += `"${date}","${note}","${cat}","${pm}",${exp.amount.toFixed(2)}\n`;
+        });
+        csvContent += `"Date Total (${date})","","","",${group.total.toFixed(2)}\n\n`;
+      });
+
+      csvContent += `"GRAND TOTAL EXPENSES","","","",${totalExpenses.toFixed(2)}\n`;
+    } else if (activeTab === 'day_wise') {
+      csvContent += "Day,Total Orders,Total Revenue,Average Revenue\n";
+      weekdayStats.forEach((ws: any) => {
+        csvContent += `"${ws.day}",${ws.orders},${ws.sales.toFixed(2)},${(ws.sales / Math.max(1, ws.count)).toFixed(2)}\n`;
+      });
+    } else if (activeTab === 'closing') {
+      csvContent += "Metric,Value\n";
+      csvContent += `"Date Range","${startDate} to ${endDate}"\n`;
+      csvContent += `"Total Orders",${totalOrders}\n`;
+      csvContent += `"Gross Sales (Billed)",${grossSales.toFixed(2)}\n`;
+      csvContent += `"Total Discount",${totalDiscount.toFixed(2)}\n`;
+      csvContent += `"Total Tax (GST)",${totalTax.toFixed(2)}\n`;
+      csvContent += `"Net Sales (Received)",${totalSales.toFixed(2)}\n`;
+      csvContent += `"Total Expenses",${totalExpenses.toFixed(2)}\n`;
+      csvContent += `"Estimated Net Profit",${(totalSales - totalExpenses).toFixed(2)}\n\n`;
+      csvContent += "Payment Breakdown\n";
+      csvContent += "Payment Method,Amount\n";
+      ['Cash', 'UPI', 'Card', 'Credit', 'Unpaid'].forEach(pm => {
+        csvContent += `"${pm}",${(paymentStats[pm] || 0).toFixed(2)}\n`;
+      });
     }
+
+    if (!csvContent) {
+      showToast("No report data available to export as CSV.", "info");
+      return;
+    }
+
     downloadBlob(csvContent, `restaurant_report_${activeTab}`);
   };
 
@@ -347,11 +415,12 @@ export default function Reports() {
       const doc = new jsPDF('landscape');
       doc.setTextColor(74, 4, 78);
       doc.setFontSize(18);
-      doc.text(`${escapeHtml(globalSettings?.restaurantName) || 'Restaurant'} - ${activeTab.toUpperCase()} REPORT`, 14, 15);
+      const tabTitle = activeTab === 'expenses' ? 'EXPENSES' : activeTab === 'day_wise' ? 'DAY PERFORMANCE' : activeTab.toUpperCase();
+      doc.text(`${escapeHtml(globalSettings?.restaurantName) || 'Restaurant'} - ${tabTitle} REPORT`, 14, 15);
       doc.setTextColor(100);
       doc.setFontSize(11);
       doc.text(`Period: ${formatDateStr(startDate)} to ${formatDateStr(endDate)}`, 14, 22);
-      const timestamp = new Date().toLocaleString();
+      const timestamp = fastFormatDate(Date.now());
       doc.setFontSize(9);
       doc.text(`Generated: ${timestamp}`, 280, 15, { align: 'right' });
       const styles: any = {
@@ -359,6 +428,8 @@ export default function Reports() {
           alternateRowStyles: { fillColor: [253, 244, 255] },
           styles: { fontSize: 9, cellPadding: 3, lineColor: [200, 200, 200], lineWidth: 0.1 }
       };
+      let tableGenerated = false;
+
       if (activeTab === 'summary' || activeTab === 'bills') {
         const body = [...displayBills].sort((a, b) => b.timestamp - a.timestamp).map(b => {
           const isCancelled = b.data?.status === 'cancelled';
@@ -370,6 +441,7 @@ export default function Reports() {
           ];
         }) as string[][];
         autoTable(doc, { head: [['Bill No', 'Date', 'Time', 'Customer', 'Payment', 'Discount', 'Total']], body, startY: 30, ...styles });
+        tableGenerated = true;
       } else if (activeTab === 'daily') {
         const body: any[] = [];
         Object.entries(dailyStats).forEach(([date, stats]: any) => {
@@ -382,18 +454,133 @@ export default function Reports() {
             });
         });
         autoTable(doc, { head: [['Bill No', 'Time', 'Customer', 'Payment', 'Discount', 'Net Sales']], body, startY: 30, ...styles });
+        tableGenerated = true;
       } else if (activeTab === 'items') {
         const body = topItems.map((item: any) => [ item.name, item.category, item.qty.toString(), `Rs. ${item.revenue.toFixed(2)}` ]) as string[][];
         autoTable(doc, { head: [['Item Name', 'Category', 'Qty Sold', 'Revenue']], body, startY: 30, ...styles });
+        tableGenerated = true;
       } else if (activeTab === 'categories') {
         const body = sortedCategories.map((cat: any) => [ cat.name, cat.qty.toString(), `Rs. ${cat.revenue.toFixed(2)}` ]) as string[][];
         autoTable(doc, { head: [['Category Name', 'Qty Sold', 'Revenue']], body, startY: 30, ...styles });
+        tableGenerated = true;
       } else if (activeTab === 'hourly') {
         const body = Object.entries(hourlyStats).sort((a, b) => a[0].localeCompare(b[0])).map(([hour, stats]: any) => [
             hour, stats.orders.toString(), `Rs. ${stats.sales.toFixed(2)}`
         ]) as string[][];
         autoTable(doc, { head: [['Hour', 'Orders', 'Revenue']], body, startY: 30, ...styles });
+        tableGenerated = true;
+      } else if (activeTab === 'expenses') {
+        if (rangeExpenses.length === 0) {
+          showToast("No expenses logged for this range to export.", "info");
+          return;
+        }
+
+        // Group expenses by date
+        const groupedByDate: Record<string, { items: typeof rangeExpenses; total: number; timestamp: number }> = {};
+        rangeExpenses.forEach(exp => {
+          const d = formatDate(exp.timestamp);
+          if (!groupedByDate[d]) {
+            groupedByDate[d] = { items: [], total: 0, timestamp: exp.timestamp };
+          }
+          groupedByDate[d].items.push(exp);
+          groupedByDate[d].total += exp.amount;
+          if (exp.timestamp > groupedByDate[d].timestamp) {
+            groupedByDate[d].timestamp = exp.timestamp;
+          }
+        });
+
+        const sortedDates = Object.entries(groupedByDate).sort((a, b) => b[1].timestamp - a[1].timestamp);
+
+        const body: any[] = [];
+        sortedDates.forEach(([date, group]) => {
+          // Date group banner
+          body.push([
+            {
+              content: `Date: ${date}  (Daily Total: Rs. ${group.total.toFixed(2)})`,
+              colSpan: 5,
+              styles: { fillColor: [243, 232, 255], textColor: [88, 28, 135], fontStyle: 'bold' }
+            }
+          ]);
+
+          const items = [...group.items].sort((a, b) => b.timestamp - a.timestamp);
+          items.forEach(exp => {
+            body.push([
+              date,
+              exp.note || 'Expense',
+              exp.category || 'Others',
+              exp.paymentMethod || 'Cash',
+              `Rs. ${exp.amount.toFixed(2)}`
+            ]);
+          });
+
+          // Date subtotal row
+          body.push([
+            {
+              content: `Total for ${date}:`,
+              colSpan: 4,
+              styles: { fontStyle: 'bold', halign: 'right', fillColor: [249, 250, 251] }
+            },
+            {
+              content: `Rs. ${group.total.toFixed(2)}`,
+              styles: { fontStyle: 'bold', fillColor: [249, 250, 251], textColor: [109, 40, 217] }
+            }
+          ]);
+        });
+
+        // Grand Total row
+        body.push([
+          {
+            content: 'GRAND TOTAL EXPENSES',
+            colSpan: 4,
+            styles: { fontStyle: 'bold', halign: 'right', fillColor: [254, 226, 226], textColor: [185, 28, 28] }
+          },
+          {
+            content: `Rs. ${totalExpenses.toFixed(2)}`,
+            styles: { fontStyle: 'bold', fillColor: [254, 226, 226], textColor: [185, 28, 28] }
+          }
+        ]);
+
+        autoTable(doc, {
+          head: [['Date', 'Description / Note', 'Category', 'Payment Method', 'Amount']],
+          body,
+          startY: 30,
+          ...styles
+        });
+        tableGenerated = true;
+      } else if (activeTab === 'day_wise') {
+        const body = weekdayStats.map((item: any) => [
+          item.day,
+          item.orders.toString(),
+          `Rs. ${item.sales.toFixed(2)}`,
+          `Rs. ${(item.sales / Math.max(1, item.count)).toFixed(2)}`
+        ]) as string[][];
+        autoTable(doc, { head: [['Day', 'Total Orders', 'Total Revenue', 'Avg Revenue/Day']], body, startY: 30, ...styles });
+        tableGenerated = true;
+      } else if (activeTab === 'closing') {
+        const body: any[] = [
+          ['Total Orders', totalOrders.toString()],
+          ['Gross Sales (Billed)', `Rs. ${grossSales.toFixed(2)}`],
+          ['Total Discount', `Rs. ${totalDiscount.toFixed(2)}`],
+          ['Total Tax (GST)', `Rs. ${totalTax.toFixed(2)}`],
+          ['Net Sales (Received)', `Rs. ${totalSales.toFixed(2)}`],
+          ['Total Expenses', `Rs. ${totalExpenses.toFixed(2)}`],
+          ['Estimated Net Profit', `Rs. ${(totalSales - totalExpenses).toFixed(2)}`],
+          [{ content: 'PAYMENT BREAKDOWN', colSpan: 2, styles: { fillColor: [243, 244, 246], fontStyle: 'bold' } }],
+          ['Cash', `Rs. ${(paymentStats['Cash'] || 0).toFixed(2)}`],
+          ['UPI', `Rs. ${(paymentStats['UPI'] || 0).toFixed(2)}`],
+          ['Card', `Rs. ${(paymentStats['Card'] || 0).toFixed(2)}`],
+          ['Credit (Udhar)', `Rs. ${(paymentStats['Credit'] || 0).toFixed(2)}`],
+          ['Unpaid', `Rs. ${(paymentStats['Unpaid'] || 0).toFixed(2)}`],
+        ];
+        autoTable(doc, { head: [['Metric / Breakdown', 'Value']], body, startY: 30, ...styles });
+        tableGenerated = true;
       }
+
+      if (!tableGenerated) {
+        showToast("No report data available to export as PDF.", "info");
+        return;
+      }
+
       const pageCount = (doc as any).internal.getNumberOfPages();
       for(let i = 1; i <= pageCount; i++) {
           doc.setPage(i);
@@ -492,7 +679,7 @@ export default function Reports() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button 
               onClick={downloadGSTExcel} 
-              disabled={isExportDisabled}
+              disabled={isBillExportDisabled}
               className="px-3 py-2 text-gray-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-xl font-bold text-xs min-h-[36px] flex items-center gap-1.5 transition-all border border-transparent hover:border-emerald-200 disabled:opacity-50 disabled:pointer-events-none dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400" 
               title="Download GST Report"
             >
@@ -500,7 +687,7 @@ export default function Reports() {
             </button>
             <button 
               onClick={downloadPnLExcel} 
-              disabled={isExportDisabled}
+              disabled={isPnLExportDisabled}
               className="px-3 py-2 text-gray-500 hover:text-emerald-600 hover:bg-emerald-50 rounded-xl font-bold text-xs min-h-[36px] flex items-center gap-1.5 transition-all border border-transparent hover:border-emerald-200 disabled:opacity-50 disabled:pointer-events-none dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-emerald-400" 
               title="Download P&L Report"
             >
@@ -744,7 +931,11 @@ export default function Reports() {
 
         {/* ═══ TAB: EXPENSES ═══ */}
         {activeTab === 'expenses' && (
-          <ExpensesTab rangeExpenses={rangeExpenses} />
+          <ExpensesTab 
+            rangeExpenses={rangeExpenses} 
+            onDownloadCSV={downloadCSV}
+            onDownloadPDF={downloadPDF}
+          />
         )}
 
         {/* ═══ TAB: DAILY Sales Table ═══ */}
