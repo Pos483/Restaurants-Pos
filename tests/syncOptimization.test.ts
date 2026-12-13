@@ -42,6 +42,7 @@ vi.mock('../src/db/hybridTable', () => ({
     fromRow: (r: any) => r,
   })),
   db: {},
+  runWithJwtRefresh: async (op: () => Promise<any>) => op(),
 }));
 
 vi.mock('../src/db/printQueue', () => ({

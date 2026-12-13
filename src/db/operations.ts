@@ -1,6 +1,6 @@
 import { supabase } from '../supabase';
 import { localDb, notifyGlobalChange, getUserId } from './client';
-import { db } from './hybridTable';
+import { db, runWithJwtRefresh } from './hybridTable';
 import { getLocalDateString, OrderItem } from '../types';
 import { normalizePhone, mergeDuplicateCustomers } from './customers';
 
@@ -14,7 +14,9 @@ export const getNextBillNumber = async (retries = 3): Promise<number> => {
     let lastError: any = null;
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
-        const { data, error } = await supabase.rpc('get_next_bill_number', { p_user_id: userId });
+        const { data, error } = await runWithJwtRefresh(() =>
+          supabase!.rpc('get_next_bill_number', { p_user_id: userId })
+        );
         if (!error && data && Number(data) > 0) {
           const serverBillNum = Number(data);
           // Keep local Dexie counter in sync
@@ -45,7 +47,9 @@ export const getNextKotNumber = async (): Promise<string> => {
   // 1. Try Server-side RPC for multi-device atomic sequence
   if (supabase && navigator.onLine && userId) {
     try {
-      const { data, error } = await supabase.rpc('get_next_kot_number', { p_user_id: userId, p_date: today });
+      const { data, error } = await runWithJwtRefresh(() =>
+        supabase!.rpc('get_next_kot_number', { p_user_id: userId, p_date: today })
+      );
       if (!error && data && Number(data) > 0) {
         const serverKotSeq = Number(data);
         const settings = await db.restaurantSettings.get('global');

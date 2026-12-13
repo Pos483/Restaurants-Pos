@@ -104,18 +104,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (session) {
-          const emailConfirmed = session.user.email_confirmed_at != null;
+          let activeSession = session;
+          if (navigator.onLine) {
+            try {
+              const { data: refreshed, error: refreshErr } = await supabase!.auth.refreshSession();
+              if (!refreshErr && refreshed?.session) {
+                activeSession = refreshed.session;
+              }
+            } catch (_) {
+              // Keep existing session on transient network failure
+            }
+          }
+
+          const emailConfirmed = activeSession.user.email_confirmed_at != null;
           if (!emailConfirmed) {
-            localStorage.setItem('pendingVerificationEmail', session.user.email || '');
+            localStorage.setItem('pendingVerificationEmail', activeSession.user.email || '');
             await supabase!.auth.signOut();
             setUser(null);
             setLoading(false);
             return;
           }
           localStorage.removeItem('pendingVerificationEmail');
-          localStorage.setItem('activeUserId', session.user.id);
-          localStorage.setItem('activeUserEmail', session.user.email || '');
-          setUser(session.user);
+          localStorage.setItem('activeUserId', activeSession.user.id);
+          localStorage.setItem('activeUserEmail', activeSession.user.email || '');
+          setUser(activeSession.user);
 
           // Check if URL hash indicates a password recovery
           if (window.location.hash.includes('type=recovery')) {
@@ -148,7 +160,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setIsRecoveryMode(true);
         }
         
-        if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session) {
+        if ((event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') && session) {
           const emailConfirmed = session.user.email_confirmed_at != null;
           if (!emailConfirmed) {
             localStorage.setItem('pendingVerificationEmail', session.user.email || '');

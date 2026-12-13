@@ -23,6 +23,52 @@ import {
   DBCounterCash
 } from './types';
 
+let refreshSessionInFlight: Promise<boolean> | null = null;
+
+export const isJwtExpiredError = (error: any): boolean => {
+  if (!error) return false;
+  const msg = String(error.message || error.error_description || '').toLowerCase();
+  const code = String(error.code || '').toUpperCase();
+  return (
+    msg.includes('jwt expired') ||
+    msg.includes('invalid jwt') ||
+    code === 'PGRST301' ||
+    code === 'PGRST303' ||
+    error.status === 401
+  );
+};
+
+export const tryRefreshSupabaseSession = async (): Promise<boolean> => {
+  if (!supabase || !navigator.onLine) return false;
+  if (refreshSessionInFlight) return refreshSessionInFlight;
+
+  refreshSessionInFlight = (async () => {
+    try {
+      const { data, error } = await supabase.auth.refreshSession();
+      return !error && Boolean(data?.session);
+    } catch {
+      return false;
+    } finally {
+      refreshSessionInFlight = null;
+    }
+  })();
+
+  return refreshSessionInFlight;
+};
+
+export async function runWithJwtRefresh<TResult extends { error: any }>(
+  operation: () => PromiseLike<TResult>
+): Promise<TResult> {
+  const first = await operation();
+  if (first.error && isJwtExpiredError(first.error)) {
+    const refreshed = await tryRefreshSupabaseSession();
+    if (refreshed) {
+      return await operation();
+    }
+  }
+  return first;
+}
+
 export class HybridTable<T extends BaseDBRecord> {
   public dexieTable: Dexie.Table<T, string | number>;
 
@@ -219,7 +265,9 @@ export class HybridTable<T extends BaseDBRecord> {
 
     if (this.onlineOnly) {
       const row = this.toRow(finalRecord, userId);
-      const { error } = await supabase.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' });
+      const { error } = await runWithJwtRefresh(() =>
+        supabase!.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' })
+      );
       if (error) {
         throw error;
       }
@@ -242,7 +290,9 @@ export class HybridTable<T extends BaseDBRecord> {
 
     // 2. Write to Supabase synchronously
     const row = this.toRow(finalRecord, userId);
-    const { error } = await supabase.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' });
+    const { error } = await runWithJwtRefresh(() =>
+      supabase!.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' })
+    );
     if (error) {
       // Rollback local Dexie write on server failure
       await this.dexieTable.delete(id);
@@ -302,7 +352,9 @@ export class HybridTable<T extends BaseDBRecord> {
 
     if (this.onlineOnly) {
       const row = this.toRow(record, userId);
-      const { error } = await supabase.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' });
+      const { error } = await runWithJwtRefresh(() =>
+        supabase!.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' })
+      );
       if (error) {
         throw error;
       }
@@ -321,7 +373,9 @@ export class HybridTable<T extends BaseDBRecord> {
 
     // 2. Write to Supabase synchronously
     const row = this.toRow(record, userId);
-    let { error } = await supabase.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' });
+    let { error } = await runWithJwtRefresh(() =>
+      supabase!.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' })
+    );
     if (error && this.tableName === 'restaurant_profile' && (error.message?.includes('festival_discount') || (error as any).code === 'PGRST204')) {
       const fallbackRow = { ...row };
       delete (fallbackRow as any).festival_discount_enabled;
@@ -329,7 +383,9 @@ export class HybridTable<T extends BaseDBRecord> {
       delete (fallbackRow as any).festival_discount_type;
       delete (fallbackRow as any).festival_discount_value;
       delete (fallbackRow as any).festival_discount_min_order;
-      const res = await supabase.from(this.tableName).upsert(fallbackRow, { onConflict: 'app_user_id,id' });
+      const res = await runWithJwtRefresh(() =>
+        supabase!.from(this.tableName).upsert(fallbackRow, { onConflict: 'app_user_id,id' })
+      );
       error = res.error;
     }
     if (error) {
@@ -400,7 +456,9 @@ export class HybridTable<T extends BaseDBRecord> {
       const updatedRecord = { ...existing, ...changes };
 
       const row = this.toRow(updatedRecord, userId);
-      const { error } = await supabase.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' });
+      const { error } = await runWithJwtRefresh(() =>
+        supabase!.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' })
+      );
       if (error) {
         throw error;
       }
@@ -470,7 +528,9 @@ export class HybridTable<T extends BaseDBRecord> {
 
       // 2. Write to Supabase synchronously
       const row = this.toRow(updatedRecord, userId);
-      let { error } = await supabase.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' });
+      let { error } = await runWithJwtRefresh(() =>
+        supabase!.from(this.tableName).upsert(row, { onConflict: 'app_user_id,id' })
+      );
       if (error && this.tableName === 'restaurant_profile' && (error.message?.includes('festival_discount') || (error as any).code === 'PGRST204')) {
         const fallbackRow = { ...row };
         delete (fallbackRow as any).festival_discount_enabled;
@@ -478,7 +538,9 @@ export class HybridTable<T extends BaseDBRecord> {
         delete (fallbackRow as any).festival_discount_type;
         delete (fallbackRow as any).festival_discount_value;
         delete (fallbackRow as any).festival_discount_min_order;
-        const res = await supabase.from(this.tableName).upsert(fallbackRow, { onConflict: 'app_user_id,id' });
+        const res = await runWithJwtRefresh(() =>
+          supabase!.from(this.tableName).upsert(fallbackRow, { onConflict: 'app_user_id,id' })
+        );
         error = res.error;
       }
       if (error) {
@@ -514,7 +576,9 @@ export class HybridTable<T extends BaseDBRecord> {
     }
 
     if (this.onlineOnly) {
-      const { error } = await supabase.from(this.tableName).delete().eq('app_user_id', userId).eq('id', String(id));
+      const { error } = await runWithJwtRefresh(() =>
+        supabase!.from(this.tableName).delete().eq('app_user_id', userId).eq('id', String(id))
+      );
       if (error) {
         throw error;
       }
@@ -531,7 +595,9 @@ export class HybridTable<T extends BaseDBRecord> {
     }
 
     // 1. Delete on Supabase synchronously first
-    const { error } = await supabase.from(this.tableName).delete().eq('app_user_id', userId).eq('id', String(id));
+    const { error } = await runWithJwtRefresh(() =>
+      supabase!.from(this.tableName).delete().eq('app_user_id', userId).eq('id', String(id))
+    );
     if (error) {
       throw new Error("Server delete failed: " + error.message);
     }
@@ -563,7 +629,9 @@ export class HybridTable<T extends BaseDBRecord> {
       const rows = records.map(record => this.toRow(record, userId));
       for (let i = 0; i < rows.length; i += 100) {
         const chunk = rows.slice(i, i + 100);
-        const { error } = await supabase.from(this.tableName).upsert(chunk, { onConflict: 'app_user_id,id' });
+        const { error } = await runWithJwtRefresh(() =>
+          supabase!.from(this.tableName).upsert(chunk, { onConflict: 'app_user_id,id' })
+        );
         if (error) {
           throw new Error("Server bulk sync failed: " + error.message);
         }
@@ -582,7 +650,9 @@ export class HybridTable<T extends BaseDBRecord> {
       const userId = getUserId();
       if (userId) {
         const rows = records.map(record => this.toRow(record, userId));
-        const { error } = await supabase.from(this.tableName).upsert(rows, { onConflict: 'app_user_id,id' });
+        const { error } = await runWithJwtRefresh(() =>
+          supabase!.from(this.tableName).upsert(rows, { onConflict: 'app_user_id,id' })
+        );
         if (error) {
           const errMsg = error.message || '';
           if (errMsg.includes('RATE_LIMIT_EXCEEDED')) {

@@ -1,6 +1,6 @@
 import { supabase } from '../supabase';
 import { localDb, notifyGlobalChange, getUserId, locallyCreatedIds } from './client';
-import { getTable, db } from './hybridTable';
+import { getTable, db, runWithJwtRefresh } from './hybridTable';
 import { logger } from '../utils/logger';
 import { handleCloudAutoPrint, startPrintQueueProcessor, stopPrintQueueProcessor } from './printQueue';
 
@@ -74,13 +74,13 @@ export const pullTable = async (tableName: string, userId: string): Promise<bool
     let hasError = false;
 
     while (true) {
-      let query = supabase!.from(tableName).select('*').eq('app_user_id', userId);
-      if (lastSync) {
-        query = query.gt('updated_at', lastSync);
-      }
-      query = query.order('updated_at', { ascending: true }).range(from, from + limit - 1);
-
-      const { data, error } = await query;
+      const { data, error } = await runWithJwtRefresh(() => {
+        let query = supabase!.from(tableName).select('*').eq('app_user_id', userId);
+        if (lastSync) {
+          query = query.gt('updated_at', lastSync);
+        }
+        return query.order('updated_at', { ascending: true }).range(from, from + limit - 1);
+      });
       if (error) {
         console.error(`[pullTable] Error pulling table ${tableName}:`, error);
         hasError = true;
