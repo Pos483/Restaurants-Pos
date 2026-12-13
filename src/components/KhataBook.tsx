@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { useLiveQuery, db, recordCustomerPayment, normalizePhone, mergeDuplicateCustomers, deduplicateCustomerTransactions, getCreditAmountForBill } from '../db';
-import { UserPlus, IndianRupee, Printer, Clock, ArrowUpRight, ArrowDownLeft, User, Phone, ShieldAlert, CheckCircle2, XCircle } from 'lucide-react';
+import { useLiveQuery, db, recordCustomerPayment, normalizePhone, mergeDuplicateCustomers, deduplicateCustomerTransactions, getCreditAmountForBill, DEFAULT_CUSTOMER_CREDIT_LIMIT, resolveCustomerCreditLimit } from '../db';
+import { UserPlus, IndianRupee, Printer, Clock, ArrowUpRight, ArrowDownLeft, User, Phone, ShieldAlert, CheckCircle2, XCircle, SlidersHorizontal, Edit3 } from 'lucide-react';
 import { useToast } from './Toast';
 import { ThermalPrinter } from '../printer';
+import CreditLimitModal from './CreditLimitModal';
 
 interface KhataBookProps {
   initialCustomerId?: string | null;
@@ -17,6 +18,7 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
   // Modals state
   const [showAddModal, setShowAddModal] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [showLimitModal, setShowLimitModal] = useState(false);
 
   // Add customer form state
   const [newName, setNewName] = useState('');
@@ -170,13 +172,19 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
       return;
     }
 
+    const parsedLimit = newLimit.trim() === '' ? DEFAULT_CUSTOMER_CREDIT_LIMIT : Number(newLimit);
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      showToast('Please enter a valid credit limit (0 or more)!', 'error');
+      return;
+    }
+
     try {
       const id = crypto.randomUUID();
       await db.customers.add({
         id,
         name: newName.trim(),
         phone: cleanPhone,
-        creditLimit: Number(newLimit) || 10000,
+        creditLimit: parsedLimit,
         balance: 0,
         timestamp: Date.now()
       });
@@ -185,7 +193,7 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
       setShowAddModal(false);
       setNewName('');
       setNewPhone('');
-      setNewLimit('10000');
+      setNewLimit(String(DEFAULT_CUSTOMER_CREDIT_LIMIT));
     } catch (err) {
       console.error(err);
       showToast('Failed to add customer. Please try again.', 'error');
@@ -208,9 +216,14 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
 
     try {
       await recordCustomerPayment(selectedCustomerId, amount, payMethod, payNote);
-      showToast('Repayment recorded successfully!');
+      showToast(
+        payMethod === 'Unpaid'
+          ? 'Marked as Unpaid and Khata balance updated!'
+          : 'Repayment recorded successfully!'
+      );
       setShowPayModal(false);
       setPayAmount('');
+      setPayMethod('Cash');
       setPayNote('');
     } catch (err) {
       console.error(err);
@@ -297,10 +310,13 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
                 </div>
                 <div className="text-right shrink-0">
                   {customer.balance > 0 ? (
-                    <div className="text-sm font-black text-red-500 dark:text-red-400 max-w-[80px] truncate">₹{customer.balance.toFixed(0)}</div>
+                    <div className="text-sm font-black text-red-500 dark:text-red-400 max-w-[90px] truncate">₹{customer.balance.toFixed(0)}</div>
                   ) : (
-                    <div className="text-xs font-black text-green-500 dark:text-green-400 bg-green-50 dark:bg-green-950/30 px-2 py-0.5 rounded-full">Settle</div>
+                    <div className="text-xs font-black text-green-500 dark:text-green-400 bg-green-50 dark:bg-green-950/30 px-2 py-0.5 rounded-full inline-block">Settle</div>
                   )}
+                  <div className="text-[10px] font-bold text-gray-400 dark:text-slate-500 mt-1">
+                    Limit: ₹{resolveCustomerCreditLimit(customer.creditLimit).toLocaleString('en-IN')}
+                  </div>
                 </div>
               </div>
             ))
@@ -339,6 +355,13 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
                 </div>
                 <div className="flex gap-2 w-full sm:w-auto shrink-0 flex-wrap">
                   <button 
+                    onClick={() => setShowLimitModal(true)}
+                    className="p-2.5 bg-orange-50 dark:bg-orange-950/30 hover:bg-orange-100 dark:hover:bg-orange-950/50 text-orange-600 dark:text-orange-400 rounded-xl transition-all font-black text-xs flex items-center justify-center gap-1.5 border border-orange-200/70 dark:border-orange-900/50 shadow-sm shrink-0 cursor-pointer active:scale-95"
+                    title="Increase or decrease credit limit"
+                  >
+                    <SlidersHorizontal size={14} /> <span>Edit Limit</span>
+                  </button>
+                  <button 
                     onClick={handlePrintStatement}
                     className="p-2.5 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-600 dark:text-slate-300 rounded-xl transition-all font-bold text-xs flex items-center justify-center gap-1 border border-gray-200/50 dark:border-slate-700/60 shadow-sm shrink-0 cursor-pointer active:scale-95"
                     title="Print Statement"
@@ -355,6 +378,70 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
                 </div>
               </div>
 
+              {/* Credit Limit & Balance Summary Bar */}
+              {(() => {
+                const currentLimit = resolveCustomerCreditLimit(selectedCustomer.creditLimit);
+                const currentBalance = selectedCustomer.balance || 0;
+                const availableCredit = Math.max(0, currentLimit - currentBalance);
+                const usagePct = currentLimit > 0
+                  ? Math.min(100, Math.round((currentBalance / currentLimit) * 100))
+                  : (currentBalance > 0 ? 100 : 0);
+                const isOverOrAtLimit = currentBalance >= currentLimit;
+
+                return (
+                  <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-800 bg-white dark:bg-slate-900/40 shrink-0">
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="p-3 rounded-2xl bg-gray-50/80 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800">
+                        <span className="text-[10px] font-black uppercase text-gray-400 dark:text-slate-500 block">Outstanding</span>
+                        <div className={`text-base font-black mt-0.5 ${currentBalance > 0 ? 'text-red-500 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                          ₹{currentBalance.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowLimitModal(true)}
+                        className="p-3 rounded-2xl bg-orange-50/70 hover:bg-orange-100/70 dark:bg-orange-950/20 dark:hover:bg-orange-950/35 border border-orange-200/60 dark:border-orange-900/40 text-left transition-all cursor-pointer group"
+                        title="Click to adjust credit limit"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[10px] font-black uppercase text-orange-600 dark:text-orange-400">Credit Limit</span>
+                          <Edit3 size={12} className="text-orange-500 group-hover:scale-110 transition-transform" />
+                        </div>
+                        <div className="text-base font-black text-gray-800 dark:text-slate-100 mt-0.5">
+                          ₹{currentLimit.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
+                        </div>
+                      </button>
+
+                      <div className="p-3 rounded-2xl bg-gray-50/80 dark:bg-slate-800/50 border border-gray-100 dark:border-slate-800">
+                        <span className="text-[10px] font-black uppercase text-gray-400 dark:text-slate-500 block">
+                          {currentBalance > currentLimit ? 'Over Limit' : 'Available'}
+                        </span>
+                        <div className={`text-base font-black mt-0.5 ${isOverOrAtLimit ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                          {currentBalance > currentLimit
+                            ? `-₹${(currentBalance - currentLimit).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
+                            : `₹${availableCredit.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <div className="flex-1 h-1.5 rounded-full bg-gray-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            usagePct >= 90 ? 'bg-red-500' : usagePct >= 70 ? 'bg-amber-500' : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${usagePct}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-black text-gray-400 dark:text-slate-500 shrink-0">
+                        {usagePct}% used
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Transactions Log */}
               <div className="flex-1 overflow-auto p-6">
                 <h3 className="text-sm font-black uppercase text-gray-400 dark:text-slate-500 tracking-wider mb-4 flex items-center gap-1.5"><Clock size={14} /> Transaction History</h3>
@@ -366,19 +453,23 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
                   </div>
                 ) : (
                   <div className="flex flex-col gap-2">
-                    {customerTransactions.map(t => (
+                    {customerTransactions.map(t => {
+                      const isUnpaidMark = t.type === 'payment' && t.note?.startsWith('Marked Unpaid');
+                      return (
                       <div key={t.id} className="flex items-center justify-between p-4 bg-gray-50/50 hover:bg-gray-50 dark:bg-slate-900/40 dark:hover:bg-slate-900/70 border border-gray-100 dark:border-slate-800/40 rounded-2xl transition-all">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
                             t.type === 'credit'
-                              ? 'bg-red-50 text-red-500 dark:bg-red-950/20 dark:text-red-400' 
+                              ? 'bg-red-50 text-red-500 dark:bg-red-950/20 dark:text-red-400'
+                              : isUnpaidMark
+                              ? 'bg-amber-50 text-amber-500 dark:bg-amber-950/20 dark:text-amber-400'
                               : 'bg-green-50 text-green-500 dark:bg-green-950/20 dark:text-green-400'
                           }`}>
                             {t.type === 'credit' ? <ArrowUpRight size={16} /> : <ArrowDownLeft size={16} />}
                           </div>
                           <div className="min-w-0">
                             <div className="font-black text-gray-800 dark:text-slate-200 text-sm truncate">
-                              {t.type === 'credit' ? 'Credit Purchase' : 'Payment Settle'}
+                              {t.type === 'credit' ? 'Credit Purchase' : isUnpaidMark ? 'Marked Unpaid' : 'Payment Settle'}
                             </div>
                             <div className="text-xs text-gray-400 dark:text-slate-500 font-bold mt-0.5">{formatDate(t.timestamp)}</div>
                             {t.note && (
@@ -387,12 +478,17 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
                           </div>
                         </div>
                         <div className={`font-black text-sm shrink-0 max-w-[120px] truncate ${
-                          t.type === 'credit' ? 'text-red-500 dark:text-red-400' : 'text-green-500 dark:text-green-400'
+                          t.type === 'credit'
+                            ? 'text-red-500 dark:text-red-400'
+                            : isUnpaidMark
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-green-500 dark:text-green-400'
                         }`}>
                           {t.type === 'credit' ? '+' : '-'}₹{t.amount.toFixed(2)}
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -456,7 +552,9 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-black text-gray-400 dark:text-slate-500 uppercase tracking-wide">Credit Limit (₹)</label>
                 <input 
-                  type="number" 
+                  type="number"
+                  min="0"
+                  step="any"
                   value={newLimit}
                   onChange={e => setNewLimit(e.target.value)}
                   placeholder="10000"
@@ -519,7 +617,13 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
                   <option value="Cash">💵 Cash</option>
                   <option value="UPI">📱 UPI</option>
                   <option value="Card">💳 Card</option>
+                  <option value="Unpaid">⏳ Unpaid</option>
                 </select>
+                {payMethod === 'Unpaid' && (
+                  <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50 rounded-xl px-3 py-2 mt-1">
+                    Marks this amount as Unpaid (excluded from Cash/UPI/Card sales) and clears it from Khata balance.
+                  </p>
+                )}
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-black text-gray-400 dark:text-slate-500 uppercase tracking-wide">Note / Comments</label>
@@ -549,6 +653,18 @@ export default function KhataBook({ initialCustomerId, initialCustomerPhone }: K
             </form>
           </div>
         </div>
+      )}
+
+      {/* MODAL: Edit Credit Limit */}
+      {showLimitModal && selectedCustomer && (
+        <CreditLimitModal
+          customerId={selectedCustomer.id}
+          customerName={selectedCustomer.name}
+          customerPhone={selectedCustomer.phone}
+          currentBalance={selectedCustomer.balance || 0}
+          currentLimit={resolveCustomerCreditLimit(selectedCustomer.creditLimit)}
+          onClose={() => setShowLimitModal(false)}
+        />
       )}
 
       {/* WhatsApp Status Popup Modal */}

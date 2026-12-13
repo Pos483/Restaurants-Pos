@@ -910,7 +910,7 @@ const kdsOrdersTable = new HybridTable<DBKdsOrder>(
 const customersTable = new HybridTable<DBCustomer>(
   'customers',
   (c, uid) => ({ app_user_id: uid, id: c.id, name: c.name, phone: c.phone, credit_limit: c.creditLimit, balance: c.balance, timestamp: c.timestamp, updated_at: new Date().toISOString() }),
-  (r) => ({ id: r.id, name: r.name, phone: r.phone, creditLimit: Number(r.credit_limit || 0), balance: Number(r.balance || 0), timestamp: Number(r.timestamp) })
+  (r) => ({ id: r.id, name: r.name, phone: r.phone, creditLimit: (r.credit_limit !== null && r.credit_limit !== undefined) ? Number(r.credit_limit) : 10000, balance: Number(r.balance || 0), timestamp: Number(r.timestamp) })
 );
 
 const customerTransactionsTable = new HybridTable<DBCustomerTransaction>(

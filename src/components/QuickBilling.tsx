@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { DBMenuItem, db, getNextKotNumber, deductStockForBill, recordCustomerCredit, normalizePhone, getNextBillNumber, upsertPosCustomer, findCustomerByPhone } from '../db';
+import { DBMenuItem, db, getNextKotNumber, deductStockForBill, recordCustomerCredit, checkCustomerCreditLimit, normalizePhone, getNextBillNumber, upsertPosCustomer, findCustomerByPhone } from '../db';
 import { useLiveQuery } from '../db';
 import { Plus, Minus, Printer, Save, UserPlus, Tag, Star, Trash2, ChevronLeft, ChevronRight, X, CheckCircle } from 'lucide-react';
 import { trackEvent } from '../utils/analytics';
@@ -524,20 +524,10 @@ export default function QuickBilling() {
           showToast('Customer name and phone number are required for Credit settlement', 'error');
           return;
         }
-        const existingCustomers = await db.customers.where('phone').equals(creditPhone).toArray();
-        if (existingCustomers.length > 0) {
-          const existing = existingCustomers[0];
-          const limit = existing.creditLimit !== undefined ? existing.creditLimit : 10000;
-          const projectedBalance = (existing.balance || 0) + total;
-          if (projectedBalance > limit) {
-            showToast(`Credit limit exceeded! Current balance: ₹${existing.balance || 0}, Limit: ₹${limit}`, 'error');
-            return;
-          }
-        } else {
-          if (total > 10000) {
-            showToast('New customer credit limit cannot exceed ₹10,000', 'error');
-            return;
-          }
+        const limitCheck = await checkCustomerCreditLimit(creditPhone, total);
+        if (!limitCheck.allowed) {
+          showToast(limitCheck.errorMessage || 'Credit limit exceeded!', 'error');
+          return;
         }
       }
 

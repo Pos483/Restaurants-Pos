@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { Table, OrderItem, MenuItem, mergeOrderItems, MergedTableSnapshot } from '../types';
-import { DBMenuItem, DBCategory, db, getNextKotNumber, deductStockForBill, recordCustomerCredit, normalizePhone, getNextBillNumber, upsertPosCustomer, findCustomerByPhone } from '../db';
+import { DBMenuItem, DBCategory, db, getNextKotNumber, deductStockForBill, recordCustomerCredit, checkCustomerCreditLimit, normalizePhone, getNextBillNumber, upsertPosCustomer, findCustomerByPhone } from '../db';
 import { useLiveQuery } from '../db';
 import { Plus, Minus, Star, UserPlus, Tag, Printer, ArrowLeft, Trash2, ChevronLeft, ChevronRight, X, CheckCircle, GitMerge, Undo2 } from 'lucide-react';
 import { trackEvent } from '../utils/analytics';
@@ -30,13 +30,13 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   const categories = useLiveQuery(() => db.categories.toArray(), [], 'categories');
   const menuItems = useLiveQuery(() => db.menuItems.toArray(), [], 'menu_items');
   const stockItems = useLiveQuery(() => db.stockItems.toArray(), [], 'stock_items');
-  
+
   const [activeCategory, setActiveCategory] = useState<string>('');
   const [variantModalItem, setVariantModalItem] = useState<DBMenuItem | null>(null);
   const [showMobileCart, setShowMobileCart] = useState<boolean>(false);
 
   const [discountAmount, setDiscountAmount] = useState<string>('');
-  const [discountType, setDiscountType] = useState<'amount'|'percentage'>('amount');
+  const [discountType, setDiscountType] = useState<'amount' | 'percentage'>('amount');
   const [discountReason, setDiscountReason] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
@@ -90,7 +90,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       } else {
         localStorage.removeItem(`table_active_cart_${tableId}`);
       }
-    } catch (_) {}
+    } catch (_) { }
   };
 
   const flushPendingUpdate = () => {
@@ -160,7 +160,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                 onUpdateOrder(table.id, initialOrders);
               }
             }
-          } catch (_) {}
+          } catch (_) { }
         }
         setLocalOrders(initialOrders);
         lastSavedOrdersStrRef.current = JSON.stringify(initialOrders.map(o => ({ id: o.menuItem?.id || o.name, q: o.quantity })));
@@ -178,7 +178,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
               discType = p.discountType;
               discReason = p.discountReason;
             }
-          } catch (_) {}
+          } catch (_) { }
         }
         setDiscountAmount(discAmount || '');
         setDiscountType(discType || 'amount');
@@ -256,7 +256,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
     if (!table) return;
 
     const isFestivalActive = Boolean(
-      globalSettings?.festivalDiscountEnabled || 
+      globalSettings?.festivalDiscountEnabled ||
       localStorage.getItem('festivalDiscountEnabled') === 'true'
     );
     const festivalVal = String(localStorage.getItem('festivalDiscountValue') || globalSettings?.festivalDiscountValue || '10');
@@ -272,18 +272,18 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         savedMeta = JSON.parse(saved);
         if (savedMeta.manualOverride) isManual = true;
       }
-    } catch (_) {}
+    } catch (_) { }
 
     // Case 1: Festival is NOT active or value is 0
     if (!isFestivalActive || !(Number(festivalVal) > 0)) {
       if (!isManual && (discountReason === festivalReason || savedMeta?.isFestival)) {
         setDiscountAmount('');
         setDiscountReason('');
-        try { localStorage.removeItem(`table_discount_meta_${table.id}`); } catch (_) {}
+        try { localStorage.removeItem(`table_discount_meta_${table.id}`); } catch (_) { }
         db.activeOrders.update(table.id, {
           discountAmount: '',
           discountReason: undefined
-        }).catch(() => {});
+        }).catch(() => { });
       }
       return;
     }
@@ -308,13 +308,13 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
             manualOverride: false,
             isFestival: true
           }));
-        } catch (_) {}
+        } catch (_) { }
 
         db.activeOrders.update(table.id, {
           discountAmount: festivalVal,
           discountType: festivalType,
           discountReason: festivalReason
-        }).catch(() => {});
+        }).catch(() => { });
       }
     } else if (!isQualifying && (discountReason === festivalReason || savedMeta?.isFestival)) {
       if (discountAmount) {
@@ -328,21 +328,21 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
             manualOverride: false,
             isFestival: false
           }));
-        } catch (_) {}
+        } catch (_) { }
 
         db.activeOrders.update(table.id, {
           discountAmount: '',
           discountReason: undefined
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }
   }, [
-    table?.id, 
-    globalSettings?.festivalDiscountEnabled, 
-    globalSettings?.festivalDiscountValue, 
-    globalSettings?.festivalDiscountType, 
-    globalSettings?.festivalDiscountName, 
-    globalSettings?.festivalDiscountMinOrder, 
+    table?.id,
+    globalSettings?.festivalDiscountEnabled,
+    globalSettings?.festivalDiscountValue,
+    globalSettings?.festivalDiscountType,
+    globalSettings?.festivalDiscountName,
+    globalSettings?.festivalDiscountMinOrder,
     subtotal,
     festivalForceUpdate
   ]);
@@ -414,7 +414,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
           return parsed.mergedTableIds;
         }
       }
-    } catch (_) {}
+    } catch (_) { }
     return [];
   };
 
@@ -431,7 +431,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         try {
           const saved = localStorage.getItem(`table_merged_meta_${targetId}`);
           if (saved) snapshots = JSON.parse(saved).mergedSnapshots || [];
-        } catch (_) {}
+        } catch (_) { }
       }
       const newlyMergedIds: number[] = [];
 
@@ -474,7 +474,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
 
         try {
           localStorage.removeItem(`table_merged_meta_${sId}`);
-        } catch (_) {}
+        } catch (_) { }
 
         await db.activeOrders.update(sId, {
           status: 'available',
@@ -499,7 +499,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
           mergedTableIds: allMergedIds,
           mergedSnapshots: snapshots,
         }));
-      } catch (_) {}
+      } catch (_) { }
 
       await db.activeOrders.update(targetId, {
         status: 'occupied',
@@ -539,7 +539,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         try {
           const saved = localStorage.getItem(`table_merged_meta_${table.id}`);
           if (saved) snapshots = JSON.parse(saved).mergedSnapshots || [];
-        } catch (_) {}
+        } catch (_) { }
       }
 
       const snapshotIndex = snapshots.findIndex(s => s.tableId === sourceIdToUnmerge);
@@ -585,7 +585,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
           localStorage.removeItem(`table_merged_meta_${table.id}`);
         }
         localStorage.removeItem(`table_merged_meta_${sourceIdToUnmerge}`);
-      } catch (_) {}
+      } catch (_) { }
 
       // Immediately update local state so UI updates without flicker
       setLocalOrders(remainingOrders);
@@ -638,7 +638,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
             effectiveOrders = parsed;
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     }
     return {
       ...t,
@@ -650,10 +650,10 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   if (!table) {
     return (
       <>
-        <TableGrid 
-          tables={tablesWithCurrentCart} 
-          onSelectTable={onSelectTable} 
-          onAddTable={handleAddTable} 
+        <TableGrid
+          tables={tablesWithCurrentCart}
+          onSelectTable={onSelectTable}
+          onAddTable={handleAddTable}
           onOpenMergeModal={() => {
             setMergeTargetTableId(null);
             setShowMergeModal(true);
@@ -715,24 +715,12 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
           setIsPrinting(false);
           return;
         }
-        const existingCustomers = await db.customers.where('phone').equals(creditPhone).toArray();
-        if (existingCustomers.length > 0) {
-          const existing = existingCustomers[0];
-          const limit = existing.creditLimit !== undefined ? existing.creditLimit : 10000;
-          const projectedBalance = (existing.balance || 0) + finalTotal;
-          if (projectedBalance > limit) {
-            showToast(`Credit limit exceeded! Current balance: ₹${existing.balance || 0}, Limit: ₹${limit}`, 'error');
-            isSettleInProgress.current = false;
-            setIsPrinting(false);
-            return;
-          }
-        } else {
-          if (finalTotal > 10000) {
-            showToast('New customer credit limit cannot exceed ₹10,000', 'error');
-            isSettleInProgress.current = false;
-            setIsPrinting(false);
-            return;
-          }
+        const limitCheck = await checkCustomerCreditLimit(creditPhone, finalTotal);
+        if (!limitCheck.allowed) {
+          showToast(limitCheck.errorMessage || 'Credit limit exceeded!', 'error');
+          isSettleInProgress.current = false;
+          setIsPrinting(false);
+          return;
         }
       }
 
@@ -790,17 +778,17 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       if (shouldPrint) {
         try {
           await ThermalPrinter.printReceipt(
-            billTableId, 
-            localOrders, 
-            subtotal, 
-            tax, 
-            finalTotal, 
-            paymentMethod, 
-            currentSeq, 
-            globalSettings, 
-            discountVal, 
-            customerName, 
-            customerPhone, 
+            billTableId,
+            localOrders,
+            subtotal,
+            tax,
+            finalTotal,
+            paymentMethod,
+            currentSeq,
+            globalSettings,
+            discountVal,
+            customerName,
+            customerPhone,
             billTimestamp,
             {
               type: discountType,
@@ -818,7 +806,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         localStorage.removeItem(`table_merged_meta_${table.id}`);
         localStorage.removeItem(`table_discount_meta_${table.id}`);
         localStorage.removeItem(`table_active_cart_${table.id}`);
-      } catch (_) {}
+      } catch (_) { }
       trackEvent('settle_bill', 'billing', paymentMethod, finalTotal);
 
       onSettleBill(table.id, paymentMethod);
@@ -855,7 +843,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         status: 'pending',
         kotNumber: kotNum
       });
-      
+
       const updatedOrders = localOrders.map(o => ({
         ...o,
         printedQuantity: o.quantity
@@ -867,7 +855,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       if (table.status !== 'occupied') {
         updates.status = 'occupied';
       }
-      
+
       await db.activeOrders.update(table.id, updates);
       setPendingKotNum(null);
       showToast('Saved to Digital KDS');
@@ -929,11 +917,11 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       const isMergedTable = effectiveMergedIds.length > 0;
       const kotTableLabel = isMergedTable ? `${table.id} (+${effectiveMergedIds.join(', ')})` : table.id;
       const printSuccess = await ThermalPrinter.printKOT(kotTableLabel, newItemsToPrint, kotNum);
-      
+
       if (printSuccess) {
         setPendingKotNum(null);
         showToast(`KOT #${kotNum} Sent to Kitchen & Printed`, 'success');
-        
+
         // Add to Live Kitchen Display (KDS)
         const isCloudPrintSendingEnabled = localStorage.getItem('enableCloudPrintSending') !== 'false';
         await db.kdsOrders.add({
@@ -944,7 +932,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
           status: 'pending',
           kotNumber: kotNum
         });
-        
+
         // Update printed quantities and status
         const updatedOrders = localOrders.map(o => ({
           ...o,
@@ -958,7 +946,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         if (table.status !== 'occupied') {
           updates.status = 'occupied';
         }
-        
+
         await db.activeOrders.update(table.id, updates);
       } else {
         showToast('⚠️ KOT print nahi ho saka. Kripya printer check karein.', 'error');
@@ -989,12 +977,12 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
     const stockItem = stockItems?.find(s => s.id === item.stockItemId);
     if (!stockItem) return false;
     const qtyPerUnit = item.stockQtyPerUnit || 1;
-    
+
     // M-8 Fix: Aggregate all items in cart that share the same stock item (e.g. variants)
     const totalQtyNeededInCart = localOrders
       .filter(o => o.menuItem.stockItemId === item.stockItemId)
       .reduce((sum, o) => sum + (o.quantity * (o.menuItem.stockQtyPerUnit || 1)), 0);
-      
+
     const totalQtyNeeded = totalQtyNeededInCart + (1 * qtyPerUnit);
     return stockItem.quantity < totalQtyNeeded;
   };
@@ -1030,7 +1018,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
     const existingItem = localOrders.find(o => (o.menuItem?.id || o.name) === targetId);
     let newOrders: OrderItem[];
     if (existingItem) {
-      newOrders = localOrders.map(o => 
+      newOrders = localOrders.map(o =>
         (o.menuItem?.id || o.name) === targetId ? { ...o, quantity: o.quantity + 1 } : o
       );
     } else {
@@ -1066,8 +1054,8 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       newOrders = localOrders.map(o => {
         if ((o.menuItem?.id || o.name) === menuItemId) {
           const newQty = o.quantity - 1;
-          return { 
-            ...o, 
+          return {
+            ...o,
             quantity: newQty,
             printedQuantity: o.printedQuantity ? Math.min(o.printedQuantity, newQty) : 0
           };
@@ -1092,7 +1080,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   const filteredItems = (activeCategory === 'Favorites'
     ? menuItems.filter((item: DBMenuItem) => item.isFavorite && item.isActive !== false)
     : menuItems.filter((item: DBMenuItem) => item.category === activeCategory && item.isActive !== false)).sort((a: DBMenuItem, b: DBMenuItem) => a.name.localeCompare(b.name));
-  
+
   const sortedCategories = categories.slice().sort((a: DBCategory, b: DBCategory) => a.name.localeCompare(b.name));
   const totalAmount = localOrders.reduce((sum, item) => sum + ((item.menuItem?.price || 0) * (item.quantity || 0)), 0);
 
@@ -1129,15 +1117,15 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       <div className={`flex-1 flex ${isSidebarLayout ? 'flex-col sm:flex-row' : 'flex-col'} bg-white rounded-2xl shadow-sm border border-gray-100 lg:overflow-hidden min-h-[60vh] lg:min-h-0 dark:bg-[#0f172a] dark:border-slate-800/80`}>
         {isSidebarLayout ? (
           /* Categories Sidebar Layout */
-          <div 
+          <div
             ref={categoryContainerRef}
             className="w-full sm:w-32 md:w-40 flex sm:flex-col overflow-x-auto sm:overflow-y-auto p-2 sm:p-3 gap-2 border-b sm:border-b-0 sm:border-r border-gray-100 bg-gray-50 scrollbar-hide shrink-0 dark:bg-[#0f172a] dark:border-slate-900 scroll-smooth"
           >
             <button
               onClick={() => setActiveCategory('Favorites')}
               className={`w-28 sm:w-full h-10 sm:h-auto px-2 sm:px-5 py-2 sm:py-3.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 min-w-0
-                ${activeCategory === 'Favorites' 
-                  ? 'bg-yellow-500 text-white shadow-md shadow-yellow-250 dark:bg-yellow-600 dark:shadow-none' 
+                ${activeCategory === 'Favorites'
+                  ? 'bg-yellow-500 text-white shadow-md shadow-yellow-250 dark:bg-yellow-600 dark:shadow-none'
                   : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200 dark:bg-[#1e293b]/45 dark:text-slate-300 dark:border-slate-800 dark:hover:bg-slate-800'}`}
             >
               <Star size={14} fill={activeCategory === 'Favorites' ? "currentColor" : "none"} className="shrink-0" />
@@ -1148,17 +1136,17 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                 key={cat.id}
                 onClick={() => setActiveCategory(cat.name)}
                 className={`w-28 sm:w-full h-10 sm:h-auto px-2 sm:px-5 py-2 sm:py-3.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center sm:justify-start transition-colors shrink-0 min-w-0
-                  ${activeCategory === cat.name 
-                    ? 'bg-orange-500 text-white shadow-md shadow-orange-300 dark:bg-orange-600 dark:shadow-none' 
+                  ${activeCategory === cat.name
+                    ? 'bg-orange-500 text-white shadow-md shadow-orange-300 dark:bg-orange-600 dark:shadow-none'
                     : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200 dark:bg-[#1e293b]/45 dark:text-slate-300 dark:border-slate-800 dark:hover:bg-slate-800'}`}
                 title={cat.name}
               >
                 <span className="truncate">{cat.name}</span>
               </button>
             ))}
-            
+
             <div className="hidden sm:block flex-1"></div>
-            
+
             <button
               onClick={() => setShowCustomItem(true)}
               className="w-28 sm:w-full h-10 sm:h-auto px-2 sm:px-5 py-2 sm:py-3.5 rounded-xl text-xs sm:text-sm font-bold text-center transition-colors bg-indigo-50 text-indigo-650 hover:bg-indigo-100 border border-indigo-200 sm:mt-2 flex items-center justify-center gap-1.5 sm:gap-2 shrink-0 min-w-0 dark:bg-indigo-950/40 dark:text-indigo-400 dark:hover:bg-indigo-900/40 dark:border-indigo-900/60"
@@ -1170,7 +1158,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         ) : (
           /* Categories Top Tabs Layout */
           <div className="relative group/cat shrink-0 flex items-center border-b border-gray-100 dark:border-slate-800 bg-gray-50 dark:bg-slate-900/10 p-2.5">
-            <button 
+            <button
               type="button"
               onClick={() => {
                 categoryContainerRef.current?.scrollBy({ left: -200, behavior: 'smooth' });
@@ -1181,15 +1169,15 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
               <ChevronLeft size={16} />
             </button>
 
-            <div 
+            <div
               ref={categoryContainerRef}
               className="flex-1 flex items-center gap-1.5 overflow-x-auto scrollbar-hide shrink-0 scroll-smooth"
             >
               <button
                 onClick={() => setActiveCategory('Favorites')}
                 className={`w-28 sm:w-32 h-10 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-center gap-1.5 shrink-0 min-w-0
-                  ${activeCategory === 'Favorites' 
-                    ? 'bg-yellow-500 text-white shadow-md shadow-yellow-250 dark:bg-yellow-600 dark:shadow-none' 
+                  ${activeCategory === 'Favorites'
+                    ? 'bg-yellow-500 text-white shadow-md shadow-yellow-250 dark:bg-yellow-600 dark:shadow-none'
                     : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200 dark:bg-[#1e293b]/45 dark:text-slate-300 dark:border-slate-800 dark:hover:bg-slate-800'}`}
               >
                 <Star size={14} fill={activeCategory === 'Favorites' ? "currentColor" : "none"} className="shrink-0" />
@@ -1200,8 +1188,8 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                   key={cat.id}
                   onClick={() => setActiveCategory(cat.name)}
                   className={`w-28 sm:w-32 h-10 rounded-xl text-xs font-bold transition-all duration-200 flex items-center justify-center shrink-0 min-w-0
-                    ${activeCategory === cat.name 
-                      ? 'bg-orange-500 text-white shadow-md shadow-orange-300 dark:bg-orange-600 dark:shadow-none' 
+                    ${activeCategory === cat.name
+                      ? 'bg-orange-500 text-white shadow-md shadow-orange-300 dark:bg-orange-600 dark:shadow-none'
                       : 'bg-white text-gray-600 hover:bg-gray-100 border border-gray-200 dark:bg-[#1e293b]/45 dark:text-slate-300 dark:border-slate-800 dark:hover:bg-slate-800'}`}
                   title={cat.name}
                 >
@@ -1217,7 +1205,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
               </button>
             </div>
 
-            <button 
+            <button
               type="button"
               onClick={() => {
                 categoryContainerRef.current?.scrollBy({ left: 200, behavior: 'smooth' });
@@ -1236,8 +1224,8 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
             {filteredItems.map((item: DBMenuItem) => {
               const outOfStock = isMenuItemFullyOutOfStock(item);
               return (
-                <div 
-                  key={item.id} 
+                <div
+                  key={item.id}
                   onClick={() => handleItemClick(item)}
                   className={`border border-gray-200 rounded-2xl p-4 transition-all flex flex-col justify-between min-h-[7rem] h-auto pb-4 bg-white group relative dark:bg-[#1e293b]/45 dark:border-slate-800/50 ${outOfStock ? 'opacity-50 cursor-not-allowed select-none bg-gray-50/50 dark:bg-slate-900/20' : 'cursor-pointer hover:border-orange-500 hover:shadow-md dark:hover:border-orange-500/60 dark:hover:bg-[#1e293b]/70'}`}
                 >
@@ -1246,7 +1234,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                       Out of Stock
                     </span>
                   )}
-                  <button 
+                  <button
                     onClick={(e) => toggleFavorite(item, e)}
                     title="Toggle Favorite"
                     className={`absolute top-2 right-2 p-1.5 rounded-full transition-colors ${item.isFavorite ? 'text-yellow-500 bg-yellow-50 hover:bg-yellow-100 dark:bg-yellow-500/10 dark:hover:bg-yellow-500/20' : 'text-gray-300 hover:text-yellow-500 hover:bg-gray-55 dark:text-slate-600 dark:hover:text-yellow-500 dark:hover:bg-slate-800'}`}
@@ -1274,7 +1262,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
 
       {/* Mobile Cart Overlay Backdrop */}
       {showMobileCart && (
-        <div 
+        <div
           className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden"
           onClick={() => setShowMobileCart(false)}
         />
@@ -1283,13 +1271,13 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       {/* Order Summary Section */}
       <div className={`
         overflow-hidden
-        ${showMobileCart 
-          ? 'fixed right-0 top-0 bottom-0 w-full sm:w-[450px] bg-white dark:bg-[#0f172a] z-50 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200 lg:relative lg:right-auto lg:top-auto lg:bottom-auto lg:w-96 lg:bg-white lg:rounded-2xl lg:shadow-sm lg:border lg:border-gray-100 lg:z-0 lg:flex lg:overflow-hidden lg:min-h-0 lg:dark:bg-[#0f172a] lg:dark:border-slate-800/80' 
+        ${showMobileCart
+          ? 'fixed right-0 top-0 bottom-0 w-full sm:w-[450px] bg-white dark:bg-[#0f172a] z-50 flex flex-col shadow-2xl animate-in slide-in-from-right duration-200 lg:relative lg:right-auto lg:top-auto lg:bottom-auto lg:w-96 lg:bg-white lg:rounded-2xl lg:shadow-sm lg:border lg:border-gray-100 lg:z-0 lg:flex lg:overflow-hidden lg:min-h-0 lg:dark:bg-[#0f172a] lg:dark:border-slate-800/80'
           : 'hidden lg:flex w-full lg:w-96 bg-white rounded-2xl shadow-sm border border-gray-100 flex flex-col shrink-0 min-h-[50vh] lg:min-h-0 dark:bg-[#0f172a] dark:border-slate-800/80'}
       `}>
         <div className="p-4 border-b bg-gray-55 flex justify-between items-center dark:bg-[#1e293b]/60 dark:border-slate-800/80 min-w-0">
           <div className="flex items-center gap-3 min-w-0 flex-1">
-            <button 
+            <button
               onClick={() => {
                 if (showMobileCart) {
                   setShowMobileCart(false);
@@ -1297,8 +1285,8 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                   flushPendingUpdate();
                   onSelectTable(null);
                 }
-              }} 
-              className="p-2 -ml-2 text-gray-500 hover:bg-gray-200 rounded-full transition-colors dark:text-slate-400 dark:hover:bg-slate-800 shrink-0" 
+              }}
+              className="p-2 -ml-2 text-gray-500 hover:bg-gray-200 rounded-full transition-colors dark:text-slate-400 dark:hover:bg-slate-800 shrink-0"
               title={showMobileCart ? "Close Cart" : "Go Back"}
             >
               {showMobileCart ? <X size={20} /> : <ArrowLeft size={20} />}
@@ -1314,7 +1302,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
             </div>
 
             {localOrders.length > 0 && (
-              <button 
+              <button
                 onClick={() => setShowClearConfirm(true)}
                 className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors dark:text-red-400 dark:hover:bg-red-950/30 shrink-0"
                 title="Clear Cart"
@@ -1403,24 +1391,24 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
           {(table.status === 'occupied' || localOrders.length > 0) && (
             <div className="mb-4 flex flex-col gap-3 border-b border-gray-200 pb-4 dark:border-slate-800">
               <div className="flex gap-2">
-                <button 
+                <button
                   onClick={() => setShowCustomer(true)}
                   className={`flex-1 py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 border-2 transition-all ${customerName || customerPhone ? 'border-orange-500 bg-orange-50 text-orange-700 dark:border-orange-600 dark:bg-orange-950/45 dark:text-orange-400' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-slate-800 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:bg-slate-800/65'}`}
                 >
                   <UserPlus size={13} /> {customerName ? customerName.split(' ')[0] : 'Customer'}
                 </button>
-                <button 
+                <button
                   onClick={() => setShowDiscount(true)}
                   className={`flex-1 py-2.5 px-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 border-2 transition-all ${Number(discountAmount) > 0 ? 'border-orange-500 bg-orange-50 text-orange-700 dark:border-orange-600 dark:bg-orange-950/45 dark:text-orange-400' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-slate-800 dark:bg-[#1e293b] dark:text-slate-300 dark:hover:bg-slate-800/65'}`}
                 >
                   <Tag size={13} />
                   <span className="truncate">
-                    {Number(discountAmount) > 0 
-                      ? (discountReason ? `${discountReason} (${discountType === 'percentage' ? `${discountAmount}%` : `₹${discountAmount}`})` : (discountType === 'percentage' ? `${discountAmount}%` : `₹${discountAmount}`)) 
+                    {Number(discountAmount) > 0
+                      ? (discountReason ? `${discountReason} (${discountType === 'percentage' ? `${discountAmount}%` : `₹${discountAmount}`})` : (discountType === 'percentage' ? `${discountAmount}%` : `₹${discountAmount}`))
                       : 'Discount'}
                   </span>
                 </button>
-                <button 
+                <button
                   type="button"
                   onClick={() => {
                     setMergeTargetTableId(table.id);
@@ -1441,7 +1429,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                   <span className="flex items-center gap-1 min-w-0">
                     <Tag size={12} className="shrink-0" />
                     <span className="truncate">
-                      {discountReason 
+                      {discountReason
                         ? `${discountReason} (${discountType === 'percentage' ? `${discountAmount}%` : `Flat ₹${discountAmount || discountVal}`})`
                         : (discountType === 'percentage' ? `Discount (${discountAmount}%)` : `Discount (Flat ₹${discountAmount || discountVal})`)}
                     </span>
@@ -1460,7 +1448,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
             <span className="text-orange-600 dark:text-orange-400">₹{(table.status === 'occupied' || discountVal > 0) ? finalTotal.toFixed(2) : totalAmount.toFixed(2)}</span>
           </div>
           <div className="flex gap-2 mb-2">
-            <button 
+            <button
               onClick={handlePrintKOT}
               disabled={localOrders.length === 0 || isPrinting}
               className="px-4 py-3 bg-gray-800 hover:bg-gray-900 disabled:bg-gray-300 text-white rounded-xl font-bold flex flex-col items-center justify-center transition-all disabled:opacity-50 text-xs dark:bg-slate-800 dark:hover:bg-slate-700 dark:disabled:bg-slate-900"
@@ -1468,7 +1456,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
               <Printer size={18} className="mb-1" />
               KOT
             </button>
-            <button 
+            <button
               onClick={handleUpdateOrPlaceOrder}
               disabled={localOrders.length === 0 || isPrinting}
               className="flex-1 py-3 bg-orange-500 hover:bg-orange-600 disabled:bg-gray-300 text-white rounded-xl font-bold text-base shadow-lg shadow-orange-200 transition-all disabled:shadow-none dark:bg-orange-600 dark:hover:bg-orange-700 dark:shadow-none whitespace-nowrap cursor-pointer"
@@ -1490,13 +1478,12 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                         setShowCustomer(true);
                       }
                     }}
-                    className={`py-3 rounded-lg text-[10px] sm:text-xs font-semibold transition-colors whitespace-nowrap text-center flex items-center justify-center px-1 ${
-                      paymentMethod === m
+                    className={`py-3 rounded-lg text-[10px] sm:text-xs font-semibold transition-colors whitespace-nowrap text-center flex items-center justify-center px-1 ${paymentMethod === m
                         ? m === 'Credit' || m === 'Unpaid'
                           ? 'bg-red-500 text-white shadow-sm'
                           : 'bg-blue-600 text-white shadow-sm'
                         : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
-                    }`}
+                      }`}
                   >
                     {m}
                   </button>
@@ -1505,20 +1492,20 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
 
               <div className="flex gap-2 w-full">
                 <button
-                   type="button"
-                   onClick={() => handlePrintAndSettle(false)}
-                   disabled={isPrinting || localOrders.length === 0}
-                   className="flex-1 py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs text-center flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-md"
+                  type="button"
+                  onClick={() => handlePrintAndSettle(false)}
+                  disabled={isPrinting || localOrders.length === 0}
+                  className="flex-1 py-3.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs text-center flex items-center justify-center transition-all active:scale-95 cursor-pointer shadow-md"
                 >
-                   Save Bill
+                  Save Bill
                 </button>
                 <button
-                   type="button"
-                   onClick={() => handlePrintAndSettle(true)}
-                   disabled={isPrinting || localOrders.length === 0}
-                   className="flex-[2] py-3.5 bg-green-500 hover:bg-green-600 disabled:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 dark:bg-green-600 dark:hover:bg-green-700 cursor-pointer active:scale-95"
+                  type="button"
+                  onClick={() => handlePrintAndSettle(true)}
+                  disabled={isPrinting || localOrders.length === 0}
+                  className="flex-[2] py-3.5 bg-green-500 hover:bg-green-600 disabled:bg-gray-300 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 dark:bg-green-600 dark:hover:bg-green-700 cursor-pointer active:scale-95"
                 >
-                   <Printer size={14} /> {isPrinting ? 'Printing...' : 'Settle & Print'}
+                  <Printer size={14} /> {isPrinting ? 'Printing...' : 'Settle & Print'}
                 </button>
               </div>
             </>
@@ -1547,15 +1534,14 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                 };
                 const outOfStock = isOutOfStock(variantItem);
                 return (
-                  <button 
+                  <button
                     key={idx}
                     disabled={outOfStock}
                     onClick={() => handleVariantSelect(v)}
-                    className={`w-full flex justify-between items-center p-4 rounded-xl border-2 transition-all group ${
-                      outOfStock
+                    className={`w-full flex justify-between items-center p-4 rounded-xl border-2 transition-all group ${outOfStock
                         ? 'border-red-150 bg-red-50/40 cursor-not-allowed dark:border-red-950/20 dark:bg-red-950/10'
                         : 'border-gray-100 hover:border-orange-500 hover:bg-orange-50 dark:border-slate-800 dark:hover:border-orange-600 dark:hover:bg-orange-950/30'
-                    }`}
+                      }`}
                   >
                     <div className="flex flex-col items-start">
                       <span className={`font-bold ${outOfStock ? 'text-red-400 dark:text-red-500 line-through' : 'text-gray-700 group-hover:text-orange-700 dark:text-slate-300 dark:group-hover:text-orange-400'}`}>{v.name}</span>
@@ -1619,7 +1605,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
                   manualOverride: manualOverride,
                   isFestival: !manualOverride && Boolean(finalReason)
                 }));
-              } catch (_) {}
+              } catch (_) { }
               await db.activeOrders.update(table.id, {
                 discountAmount: validAmount,
                 discountType: type,
@@ -1655,7 +1641,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
               localStorage.removeItem(`table_discount_meta_${table.id}`);
               localStorage.removeItem(`table_active_cart_${table.id}`);
             }
-          } catch (_) {}
+          } catch (_) { }
           onUpdateOrder(table.id, []);
           if (table) {
             await db.activeOrders.update(table.id, {
@@ -1715,7 +1701,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       {settledBillData && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/40 backdrop-blur-sm animate-fade-in">
           <div className="bg-white dark:bg-slate-900 border border-gray-100 dark:border-slate-800 rounded-3xl p-6 w-full max-w-sm shadow-2xl flex flex-col items-center gap-6 animate-scale-up text-center">
-            
+
             {/* Success Icon */}
             <div className="w-16 h-16 bg-emerald-500/10 dark:bg-emerald-500/5 text-emerald-500 rounded-full flex items-center justify-center border border-emerald-500/20 shadow-lg shadow-emerald-500/5 animate-[pulse_2s_infinite]">
               <CheckCircle size={36} className="animate-[scale-up_0.5s_ease-out]" />
@@ -1757,7 +1743,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
               >
                 Back to Tables
               </button>
-              
+
               <button
                 type="button"
                 onClick={() => {

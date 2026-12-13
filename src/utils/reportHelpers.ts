@@ -114,22 +114,30 @@ export const calculateBackendStats = (
     if (b.paymentMethod.startsWith('Split')) {
       const cashMatch = b.paymentMethod.match(/Cash:\s*₹?([\d.]+)/);
       const upiMatch = b.paymentMethod.match(/UPI:\s*₹?([\d.]+)/);
+      const cardMatch = b.paymentMethod.match(/Card:\s*₹?([\d.]+)/);
       const creditMatch = b.paymentMethod.match(/Credit:\s*₹?([\d.]+)/);
+      const unpaidMatch = b.paymentMethod.match(/Unpaid:\s*₹?([\d.]+)/);
 
       let cashAmt = 0;
       let upiAmt = 0;
+      let cardAmt = 0;
       let creditAmt = 0;
+      let unpaidAmt = 0;
 
       if (cashMatch && cashMatch[1]) cashAmt = parseFloat(cashMatch[1]);
       if (upiMatch && upiMatch[1]) upiAmt = parseFloat(upiMatch[1]);
+      if (cardMatch && cardMatch[1]) cardAmt = parseFloat(cardMatch[1]);
       if (creditMatch && creditMatch[1]) creditAmt = parseFloat(creditMatch[1]);
+      if (unpaidMatch && unpaidMatch[1]) unpaidAmt = parseFloat(unpaidMatch[1]);
 
       paymentStats['Cash'] = (paymentStats['Cash'] || 0) + cashAmt;
       paymentStats['UPI'] = (paymentStats['UPI'] || 0) + upiAmt;
+      if (cardAmt > 0) paymentStats['Card'] = (paymentStats['Card'] || 0) + cardAmt;
       paymentStats['Credit'] = (paymentStats['Credit'] || 0) + creditAmt;
+      if (unpaidAmt > 0) paymentStats['Unpaid'] = (paymentStats['Unpaid'] || 0) + unpaidAmt;
 
-      totalUnpaid += creditAmt;
-      totalSales += (cashAmt + upiAmt);
+      totalUnpaid += (creditAmt + unpaidAmt);
+      totalSales += (cashAmt + upiAmt + cardAmt);
     } else {
       if (b.paymentMethod === 'Credit' || b.paymentMethod === 'Udhar') {
         totalUnpaid += b.total;
@@ -153,8 +161,10 @@ export const calculateBackendStats = (
     let receivedAmount = b.total;
     if (b.paymentMethod.startsWith('Split')) {
        const creditMatch = b.paymentMethod.match(/Credit:\s*₹?([\d.]+)/);
+       const unpaidMatch = b.paymentMethod.match(/Unpaid:\s*₹?([\d.]+)/);
        const creditAmt = creditMatch && creditMatch[1] ? parseFloat(creditMatch[1]) : 0;
-       receivedAmount = b.total - creditAmt;
+       const unpaidAmt = unpaidMatch && unpaidMatch[1] ? parseFloat(unpaidMatch[1]) : 0;
+       receivedAmount = Math.max(0, b.total - creditAmt - unpaidAmt);
     } else if (b.paymentMethod === 'Credit' || b.paymentMethod === 'Unpaid' || b.paymentMethod === 'Udhar') {
        receivedAmount = 0;
     }

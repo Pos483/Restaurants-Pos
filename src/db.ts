@@ -42,12 +42,16 @@ export {
 
 // ── Customer Operations ───────────────────────────────────────────────────────
 export {
+  DEFAULT_CUSTOMER_CREDIT_LIMIT,
+  resolveCustomerCreditLimit,
   normalizePhone,
   getPosCustomerByPhone,
   upsertPosCustomer,
   mergeDuplicateCustomers,
   deduplicateCustomerTransactions,
   getCreditAmountForBill,
+  checkCustomerCreditLimit,
+  updateCustomerCreditLimit,
   recordCustomerCredit,
   recordCustomerPayment,
   searchCustomersUnified,

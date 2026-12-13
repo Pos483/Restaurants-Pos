@@ -2,12 +2,13 @@ import { useState, useMemo } from 'react';
 import {
   Users, Phone, Star, Trash2, Edit3, X,
   MessageSquare, Send, TrendingUp, IndianRupee,
-  UserPlus, Printer, History, Cake, BookOpen
+  UserPlus, Printer, History, Cake, BookOpen, SlidersHorizontal
 } from 'lucide-react';
-import { useLiveQuery, db } from '../db';
+import { useLiveQuery, db, DEFAULT_CUSTOMER_CREDIT_LIMIT, resolveCustomerCreditLimit, updateCustomerCreditLimit } from '../db';
 import { DBPosCustomer, normalizePhone } from '../db';
 import { useToast } from './Toast';
 import KhataBook from './KhataBook';
+import CreditLimitModal from './CreditLimitModal';
 
 const PRESET_TAGS = ['Regular', 'VIP', 'Wholesale', 'Festival', 'Birthday', 'New'];
 
@@ -62,7 +63,7 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
     const map = new Map<string, { id: string; balance: number; creditLimit: number; name: string }>();
     khataCustomersList.forEach(k => {
       const clean = normalizePhone(k.phone);
-      if (clean) map.set(clean, { id: k.id, balance: k.balance || 0, creditLimit: k.creditLimit || 10000, name: k.name });
+      if (clean) map.set(clean, { id: k.id, balance: k.balance || 0, creditLimit: resolveCustomerCreditLimit(k.creditLimit), name: k.name });
     });
     return map;
   }, [khataCustomersList]);
@@ -83,6 +84,13 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
   const [editingCustomer, setEditingCustomer] = useState<DBPosCustomer | null>(null);
   const [viewingCustomer, setViewingCustomer] = useState<DBPosCustomer | null>(null);
   const [showBroadcast, setShowBroadcast] = useState(false);
+  const [editingLimitCustomer, setEditingLimitCustomer] = useState<{
+    customerId?: string;
+    name: string;
+    phone: string;
+    balance: number;
+    creditLimit: number;
+  } | null>(null);
 
   // Form states for Add/Edit
   const [formName, setFormName] = useState('');
@@ -92,6 +100,7 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
   const [formBirthday, setFormBirthday] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [formTags, setFormTags] = useState<string[]>([]);
+  const [formCreditLimit, setFormCreditLimit] = useState(String(DEFAULT_CUSTOMER_CREDIT_LIMIT));
 
   // Broadcast state
   const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'vip' | 'regular'>('all');
@@ -162,10 +171,12 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
     setFormBirthday('');
     setFormNotes('');
     setFormTags(['Regular']);
+    setFormCreditLimit(String(DEFAULT_CUSTOMER_CREDIT_LIMIT));
     setShowAddEdit(true);
   };
 
   const openEditCustomer = (c: DBPosCustomer) => {
+    const existingKhata = khataMap.get(normalizePhone(c.phone));
     setEditingCustomer(c);
     setFormName(c.name);
     setFormPhone(c.phone);
@@ -174,6 +185,7 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
     setFormBirthday(c.birthday || '');
     setFormNotes(c.notes || '');
     setFormTags(c.tags || []);
+    setFormCreditLimit(String(existingKhata ? existingKhata.creditLimit : DEFAULT_CUSTOMER_CREDIT_LIMIT));
     setShowAddEdit(true);
   };
 
@@ -181,6 +193,7 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
     e.preventDefault();
     const name = formName.trim();
     const phone = normalizePhone(formPhone);
+    const parsedCreditLimit = formCreditLimit.trim() === '' ? DEFAULT_CUSTOMER_CREDIT_LIMIT : Number(formCreditLimit);
 
     if (!name) {
       showToast('⚠️ Customer name is required.', 'error');
@@ -188,6 +201,10 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
     }
     if (!phone || phone.length < 10) {
       showToast('⚠️ Please enter a valid 10-digit mobile number.', 'error');
+      return;
+    }
+    if (!Number.isFinite(parsedCreditLimit) || parsedCreditLimit < 0) {
+      showToast('⚠️ Please enter a valid credit limit (0 or more).', 'error');
       return;
     }
 
@@ -216,6 +233,17 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
       };
 
       await db.posCustomers.put(customerRecord);
+
+      const existingKhata = khataMap.get(phone);
+      if (existingKhata || parsedCreditLimit !== DEFAULT_CUSTOMER_CREDIT_LIMIT) {
+        await updateCustomerCreditLimit({
+          customerId: existingKhata?.id,
+          name,
+          phone,
+          creditLimit: parsedCreditLimit,
+        });
+      }
+
       showToast(editingCustomer ? `✅ Customer profile updated successfully!` : `🎉 Customer added successfully!`);
       setShowAddEdit(false);
 
@@ -656,6 +684,23 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
                             <IndianRupee size={10} /> Khata: ₹{khataInfo.balance.toFixed(0)} Due
                           </span>
                         )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingLimitCustomer({
+                              customerId: khataInfo?.id,
+                              name: c.name,
+                              phone: c.phone,
+                              balance: khataInfo?.balance || 0,
+                              creditLimit: khataInfo ? khataInfo.creditLimit : DEFAULT_CUSTOMER_CREDIT_LIMIT,
+                            })
+                          }
+                          className="text-[10px] font-black px-2.5 py-0.5 rounded-full bg-orange-500/10 hover:bg-orange-500/20 text-orange-700 dark:text-orange-300 border border-orange-500/30 flex items-center gap-1 cursor-pointer transition-colors"
+                          title="Click to increase or decrease credit limit"
+                        >
+                          <SlidersHorizontal size={10} />
+                          Limit: ₹{(khataInfo ? khataInfo.creditLimit : DEFAULT_CUSTOMER_CREDIT_LIMIT).toLocaleString('en-IN')}
+                        </button>
                       </div>
 
                       {/* Spend & Visit Details */}
@@ -805,6 +850,41 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
               </div>
 
               <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-300">Credit (Udhar) Limit (₹)</label>
+                  <div className="flex items-center gap-1">
+                    {[-1000, -500, 500, 1000].map(delta => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() => {
+                          const current = Number(formCreditLimit);
+                          const base = Number.isFinite(current) && current >= 0 ? current : DEFAULT_CUSTOMER_CREDIT_LIMIT;
+                          setFormCreditLimit(String(Math.max(0, base + delta)));
+                        }}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-black border cursor-pointer transition-colors ${
+                          delta < 0
+                            ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-900/50 hover:bg-rose-100'
+                            : 'bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/50 hover:bg-emerald-100'
+                        }`}
+                      >
+                        {delta > 0 ? `+${delta}` : delta}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  placeholder="10000"
+                  value={formCreditLimit}
+                  onChange={e => setFormCreditLimit(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold outline-none focus:border-indigo-500 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
                 <label className="text-xs font-bold text-slate-600 dark:text-slate-300 block mb-1.5">Customer Tags &amp; Category</label>
                 <div className="flex flex-wrap gap-2">
                   {PRESET_TAGS.map(tag => (
@@ -919,36 +999,58 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
             {/* Khata / Credit Info */}
             {(() => {
               const viewingKhataInfo = khataMap.get(normalizePhone(viewingCustomer.phone));
+              const currentLimit = viewingKhataInfo ? viewingKhataInfo.creditLimit : DEFAULT_CUSTOMER_CREDIT_LIMIT;
               return (
-                <div className="p-3.5 bg-gradient-to-r from-orange-50 to-amber-50 dark:from-orange-950/20 dark:to-amber-950/20 rounded-2xl border border-orange-200/60 dark:border-orange-900/40 flex items-center justify-between gap-3 mb-3 shrink-0">
+                <div className="p-3.5 bg-gradient-to-r from-orange-50 to-amber-50 dark:from-orange-950/20 dark:to-amber-950/20 rounded-2xl border border-orange-200/60 dark:border-orange-900/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3 shrink-0">
                   <div className="flex items-center gap-2.5">
                     <div className="p-2 rounded-xl bg-orange-500/10 text-orange-600 dark:text-orange-400">
                       <BookOpen size={16} />
                     </div>
                     <div>
-                      <span className="text-[10px] text-gray-500 dark:text-slate-400 font-bold uppercase block">Khata Account Balance</span>
-                      <div className="text-sm font-black text-gray-800 dark:text-slate-100 flex items-center gap-1">
+                      <span className="text-[10px] text-gray-500 dark:text-slate-400 font-bold uppercase block">Khata Account Balance &amp; Limit</span>
+                      <div className="text-sm font-black text-gray-800 dark:text-slate-100 flex flex-wrap items-center gap-2">
                         {viewingKhataInfo && viewingKhataInfo.balance > 0 ? (
-                          <span className="text-rose-600 dark:text-rose-400 font-black">₹{viewingKhataInfo.balance.toFixed(2)} Outstanding Due</span>
+                          <span className="text-rose-600 dark:text-rose-400 font-black">₹{viewingKhataInfo.balance.toFixed(2)} Due</span>
                         ) : (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-black">₹0.00 (All Clear / No Due)</span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-black">₹0.00 (No Due)</span>
                         )}
+                        <span className="text-xs font-bold text-orange-700 dark:text-orange-300 bg-orange-500/10 px-2 py-0.5 rounded-lg border border-orange-500/20">
+                          Limit: ₹{currentLimit.toLocaleString('en-IN')}
+                        </span>
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const phone = viewingCustomer.phone;
-                      const khataId = viewingKhataInfo?.id;
-                      setViewingCustomer(null);
-                      openCustomerKhata(phone, khataId);
-                    }}
-                    className="px-3.5 py-2 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-xl text-xs font-black shadow-md shadow-orange-500/20 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95"
-                  >
-                    <BookOpen size={13} />
-                    Open Khata Ledger
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingLimitCustomer({
+                          customerId: viewingKhataInfo?.id,
+                          name: viewingCustomer.name,
+                          phone: viewingCustomer.phone,
+                          balance: viewingKhataInfo?.balance || 0,
+                          creditLimit: currentLimit,
+                        })
+                      }
+                      className="px-3 py-2 bg-white dark:bg-slate-800 hover:bg-orange-100/70 dark:hover:bg-slate-700 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800/60 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1.5 active:scale-95"
+                    >
+                      <SlidersHorizontal size={13} />
+                      Edit Limit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const phone = viewingCustomer.phone;
+                        const khataId = viewingKhataInfo?.id;
+                        setViewingCustomer(null);
+                        openCustomerKhata(phone, khataId);
+                      }}
+                      className="px-3.5 py-2 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-xl text-xs font-black shadow-md shadow-orange-500/20 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95"
+                    >
+                      <BookOpen size={13} />
+                      Open Khata Ledger
+                    </button>
+                  </div>
                 </div>
               );
             })()}
@@ -1095,6 +1197,18 @@ export default function Customers({ initialSubTab = 'crm' }: CustomersProps = {}
             </div>
           </div>
         </div>
+      )}
+
+      {/* ── MODAL: EDIT CREDIT LIMIT ────────────────────────────────────────── */}
+      {editingLimitCustomer && (
+        <CreditLimitModal
+          customerId={editingLimitCustomer.customerId}
+          customerName={editingLimitCustomer.name}
+          customerPhone={editingLimitCustomer.phone}
+          currentBalance={editingLimitCustomer.balance}
+          currentLimit={editingLimitCustomer.creditLimit}
+          onClose={() => setEditingLimitCustomer(null)}
+        />
       )}
 
     </div>

@@ -3,6 +3,14 @@ import { notifyGlobalChange } from './client';
 import { enqueueSync } from './sync';
 import { DBCustomer, DBPosCustomer } from './types';
 
+export const DEFAULT_CUSTOMER_CREDIT_LIMIT = 10000;
+
+export const resolveCustomerCreditLimit = (limit?: number | null): number => {
+  return typeof limit === 'number' && Number.isFinite(limit) && limit >= 0
+    ? limit
+    : DEFAULT_CUSTOMER_CREDIT_LIMIT;
+};
+
 export const normalizePhone = (phone: string): string => {
   const digits = phone.trim().replace(/\D/g, '');
   return digits.length > 10 ? digits.slice(-10) : digits;
@@ -15,6 +23,7 @@ export interface CustomerSearchResult {
   visitCount?: number;
   totalSpent?: number;
   balance?: number;
+  creditLimit?: number;
   tags?: string[];
   lastVisit?: number;
 }
@@ -59,9 +68,9 @@ export const searchCustomersUnified = async (query: string = '', limit: number =
     const allPos = await db.posCustomers.toArray();
     let posList = allPos;
     if (q) {
-      posList = allPos.filter(c => 
-        (c.name && c.name.toLowerCase().includes(q)) || 
-        (c.phone && c.phone.includes(q)) || 
+      posList = allPos.filter(c =>
+        (c.name && c.name.toLowerCase().includes(q)) ||
+        (c.phone && c.phone.includes(q)) ||
         (c.email && c.email.toLowerCase().includes(q))
       );
     } else {
@@ -87,8 +96,8 @@ export const searchCustomersUnified = async (query: string = '', limit: number =
     const allKhata = await db.customers.toArray();
     let khataList = allKhata;
     if (q) {
-      khataList = allKhata.filter(c => 
-        (c.name && c.name.toLowerCase().includes(q)) || 
+      khataList = allKhata.filter(c =>
+        (c.name && c.name.toLowerCase().includes(q)) ||
         (c.phone && c.phone.includes(q))
       );
     } else {
@@ -99,14 +108,17 @@ export const searchCustomersUnified = async (query: string = '', limit: number =
       const clean = normalizePhone(k.phone) || k.phone;
       if (clean) {
         const existing = resultMap.get(clean);
+        const limit = resolveCustomerCreditLimit(k.creditLimit);
         if (existing) {
           existing.balance = k.balance;
+          existing.creditLimit = limit;
         } else {
           resultMap.set(clean, {
             id: k.id,
             name: k.name,
             phone: k.phone,
             balance: k.balance,
+            creditLimit: limit,
           });
         }
       }
@@ -163,7 +175,7 @@ export const mergeDuplicateCustomers = async (phone: string): Promise<DBCustomer
   if (list.length > 1) {
     console.log(`[DB] Merging ${list.length} duplicate customers for phone: ${cleanPhone}`);
     let mergedBalance = mainCustomer.balance || 0;
-    
+
     // Fetch main customer's existing transactions to prevent duplicate re-assignment
     const mainTransactions = await db.customerTransactions.where('customerId').equals(mainCustomer.id).toArray();
     const existingBillIds = new Set(mainTransactions.filter(t => t.relatedBillId && t.type === 'credit').map(t => t.relatedBillId));
@@ -212,7 +224,7 @@ export const mergeDuplicateCustomers = async (phone: string): Promise<DBCustomer
 
 export const deduplicateCustomerTransactions = async (customerId?: string) => {
   try {
-    const transactions = customerId 
+    const transactions = customerId
       ? await db.customerTransactions.where('customerId').equals(customerId).toArray()
       : await db.customerTransactions.toArray();
 
@@ -261,7 +273,7 @@ export const deduplicateCustomerTransactions = async (customerId?: string) => {
               }
             }
           }
-        } catch (_) {}
+        } catch (_) { }
       }
     }
 
@@ -281,7 +293,7 @@ export const deduplicateCustomerTransactions = async (customerId?: string) => {
 export const getCreditAmountForBill = (bill: any): number => {
   if (!bill || !bill.paymentMethod) return 0;
   if (bill.data?.status === 'cancelled') return 0;
-  if (bill.paymentMethod === 'Credit' || bill.paymentMethod === 'Udhar' || bill.paymentMethod === 'Unpaid') {
+  if (bill.paymentMethod === 'Credit' || bill.paymentMethod === 'Udhar') {
     return bill.total;
   }
   if (bill.paymentMethod.startsWith('Split')) {
@@ -293,6 +305,107 @@ export const getCreditAmountForBill = (bill: any): number => {
   return 0;
 };
 
+/**
+ * Checks whether a customer (by phone) can take `creditAmount` without exceeding their credit limit.
+ */
+export const checkCustomerCreditLimit = async (
+  phone: string,
+  creditAmount: number
+): Promise<{
+  allowed: boolean;
+  limit: number;
+  currentBalance: number;
+  projectedBalance: number;
+  isNewCustomer: boolean;
+  errorMessage?: string;
+}> => {
+  const cleanPhone = normalizePhone(phone);
+  const existingCustomers = cleanPhone
+    ? await db.customers.where('phone').equals(cleanPhone).toArray()
+    : [];
+
+  if (existingCustomers.length > 0) {
+    const primary = existingCustomers[0];
+    const limit = resolveCustomerCreditLimit(primary.creditLimit);
+    const currentBalance = existingCustomers.reduce((sum, c) => sum + (c.balance || 0), 0);
+    const projectedBalance = currentBalance + creditAmount;
+    if (projectedBalance > limit) {
+      return {
+        allowed: false,
+        limit,
+        currentBalance,
+        projectedBalance,
+        isNewCustomer: false,
+        errorMessage: `Credit limit exceeded! Current balance: ₹${currentBalance}, Limit: ₹${limit}`,
+      };
+    }
+    return { allowed: true, limit, currentBalance, projectedBalance, isNewCustomer: false };
+  }
+
+  const limit = DEFAULT_CUSTOMER_CREDIT_LIMIT;
+  if (creditAmount > limit) {
+    return {
+      allowed: false,
+      limit,
+      currentBalance: 0,
+      projectedBalance: creditAmount,
+      isNewCustomer: true,
+      errorMessage: `New customer credit limit cannot exceed ₹${limit.toLocaleString('en-IN')}`,
+    };
+  }
+
+  return {
+    allowed: true,
+    limit,
+    currentBalance: 0,
+    projectedBalance: creditAmount,
+    isNewCustomer: true,
+  };
+};
+
+/**
+ * Updates (or creates) a customer's manual credit limit in the Khata customers table.
+ */
+export const updateCustomerCreditLimit = async (params: {
+  customerId?: string;
+  name?: string;
+  phone: string;
+  creditLimit: number;
+}): Promise<DBCustomer> => {
+  const parsedLimit = Number(params.creditLimit);
+  if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+    throw new Error('Credit limit must be 0 or greater');
+  }
+
+  const cleanPhone = normalizePhone(params.phone);
+  if (!cleanPhone) {
+    throw new Error('Valid customer phone number is required');
+  }
+
+  let existing = await mergeDuplicateCustomers(cleanPhone);
+  if (!existing && params.customerId) {
+    existing = (await db.customers.get(params.customerId)) || null;
+  }
+
+  if (existing) {
+    await db.customers.update(existing.id, { creditLimit: parsedLimit });
+    const updated = await db.customers.get(existing.id);
+    return updated || { ...existing, creditLimit: parsedLimit };
+  }
+
+  const cleanName = (params.name || '').trim() || cleanPhone;
+  const newCustomer: DBCustomer = {
+    id: crypto.randomUUID(),
+    name: cleanName,
+    phone: cleanPhone,
+    creditLimit: parsedLimit,
+    balance: 0,
+    timestamp: Date.now(),
+  };
+  await db.customers.put(newCustomer);
+  return newCustomer;
+};
+
 export const recordCustomerCredit = async (name: string, phone: string, amount: number, billId?: string, billNumber?: number) => {
   if (!phone || !name) return;
   const cleanPhone = normalizePhone(phone);
@@ -301,9 +414,9 @@ export const recordCustomerCredit = async (name: string, phone: string, amount: 
   try {
     let billNumberStr = '';
     if (billNumber) {
-       billNumberStr = ` for Bill #${billNumber.toString().padStart(6, '0')}`;
+      billNumberStr = ` for Bill #${billNumber.toString().padStart(6, '0')}`;
     } else if (billId) {
-       billNumberStr = ` for Bill #${billId.slice(-6)}`;
+      billNumberStr = ` for Bill #${billId.slice(-6)}`;
     }
 
     // 0. Check if a credit transaction for this billId already exists anywhere in the database
@@ -340,7 +453,7 @@ export const recordCustomerCredit = async (name: string, phone: string, amount: 
     let customer = await mergeDuplicateCustomers(cleanPhone);
 
     if (customer) {
-      const limit = customer.creditLimit !== undefined ? customer.creditLimit : 10000;
+      const limit = resolveCustomerCreditLimit(customer.creditLimit);
       const newBalance = (customer.balance || 0) + amount;
       if (newBalance > limit) {
         throw new Error(`Customer credit limit of ₹${limit} exceeded. Current balance: ₹${customer.balance || 0}, New credit amount: ₹${amount}`);
@@ -355,7 +468,7 @@ export const recordCustomerCredit = async (name: string, phone: string, amount: 
         name: cleanName
       };
     } else {
-      const limit = 10000;
+      const limit = DEFAULT_CUSTOMER_CREDIT_LIMIT;
       if (amount > limit) {
         throw new Error(`Customer credit limit of ₹${limit} exceeded. New credit amount: ₹${amount}`);
       }
@@ -410,23 +523,36 @@ export const recordCustomerPayment = async (customerId: string, amount: number, 
         const upiMatch = splitStr.match(/UPI:\s*₹?([\d.]+)/);
         const cardMatch = splitStr.match(/Card:\s*₹?([\d.]+)/);
         const creditMatch = splitStr.match(/Credit:\s*₹?([\d.]+)/);
+        const unpaidMatch = splitStr.match(/Unpaid:\s*₹?([\d.]+)/);
 
         return {
           Cash: cashMatch && cashMatch[1] ? parseFloat(cashMatch[1]) : 0,
           UPI: upiMatch && upiMatch[1] ? parseFloat(upiMatch[1]) : 0,
           Card: cardMatch && cardMatch[1] ? parseFloat(cardMatch[1]) : 0,
           Credit: creditMatch && creditMatch[1] ? parseFloat(creditMatch[1]) : 0,
+          Unpaid: unpaidMatch && unpaidMatch[1] ? parseFloat(unpaidMatch[1]) : 0,
         };
       };
 
       // Helper to format split payment string
-      const formatSplitPaymentStr = (cash: number, upi: number, card: number, credit: number): string => {
+      const formatSplitPaymentStr = (cash: number, upi: number, card: number, credit: number, unpaid: number = 0): string => {
         const parts: string[] = [];
         if (cash > 0) parts.push(`Cash: ₹${cash.toFixed(2)}`);
         if (upi > 0) parts.push(`UPI: ₹${upi.toFixed(2)}`);
         if (card > 0) parts.push(`Card: ₹${card.toFixed(2)}`);
         if (credit > 0) parts.push(`Credit: ₹${credit.toFixed(2)}`);
+        if (unpaid > 0) parts.push(`Unpaid: ₹${unpaid.toFixed(2)}`);
         return `Split (${parts.join(', ')})`;
+      };
+
+      const applyMethodAmount = (
+        components: { Cash: number; UPI: number; Card: number; Credit: number; Unpaid: number },
+        amt: number
+      ) => {
+        if (paymentMethod === 'Cash') components.Cash += amt;
+        else if (paymentMethod === 'UPI') components.UPI += amt;
+        else if (paymentMethod === 'Card') components.Card += amt;
+        else if (paymentMethod === 'Unpaid') components.Unpaid += amt;
       };
 
       const creditBills = bills.filter(b => {
@@ -450,15 +576,13 @@ export const recordCustomerPayment = async (customerId: string, amount: number, 
           } else if (b.paymentMethod.startsWith('Split')) {
             const components = parseSplitComponents(b.paymentMethod);
             components.Credit = 0;
-            if (paymentMethod === 'Cash') components.Cash += applied;
-            else if (paymentMethod === 'UPI') components.UPI += applied;
-            else if (paymentMethod === 'Card') components.Card += applied;
+            applyMethodAmount(components, applied);
 
             const nonZero = Object.entries(components).filter(([_, val]) => val > 0);
             if (nonZero.length === 1) {
               newPaymentMethod = nonZero[0][0];
             } else {
-              newPaymentMethod = formatSplitPaymentStr(components.Cash, components.UPI, components.Card, components.Credit);
+              newPaymentMethod = formatSplitPaymentStr(components.Cash, components.UPI, components.Card, components.Credit, components.Unpaid);
             }
           }
         } else {
@@ -467,16 +591,15 @@ export const recordCustomerPayment = async (customerId: string, amount: number, 
             const cash = paymentMethod === 'Cash' ? applied : 0;
             const upi = paymentMethod === 'UPI' ? applied : 0;
             const card = paymentMethod === 'Card' ? applied : 0;
+            const unpaid = paymentMethod === 'Unpaid' ? applied : 0;
             const credit = creditAmt - applied;
-            newPaymentMethod = formatSplitPaymentStr(cash, upi, card, credit);
+            newPaymentMethod = formatSplitPaymentStr(cash, upi, card, credit, unpaid);
           } else if (b.paymentMethod.startsWith('Split')) {
             const components = parseSplitComponents(b.paymentMethod);
             components.Credit = Math.max(0, components.Credit - applied);
-            if (paymentMethod === 'Cash') components.Cash += applied;
-            else if (paymentMethod === 'UPI') components.UPI += applied;
-            else if (paymentMethod === 'Card') components.Card += applied;
+            applyMethodAmount(components, applied);
 
-            newPaymentMethod = formatSplitPaymentStr(components.Cash, components.UPI, components.Card, components.Credit);
+            newPaymentMethod = formatSplitPaymentStr(components.Cash, components.UPI, components.Card, components.Credit, components.Unpaid);
           }
         }
 
@@ -495,7 +618,9 @@ export const recordCustomerPayment = async (customerId: string, amount: number, 
       type: 'payment',
       amount,
       timestamp: Date.now(),
-      note: `${paymentMethod} Repayment: ${note || 'No notes'}`
+      note: paymentMethod === 'Unpaid'
+        ? `Marked Unpaid: ${note || 'No notes'}`
+        : `${paymentMethod} Repayment: ${note || 'No notes'}`
     });
 
     notifyGlobalChange('bills');

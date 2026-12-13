@@ -1380,7 +1380,7 @@ export class ThermalPrinter {
         const getCreditAmountForBill = (bill: any): number => {
           if (!bill || !bill.paymentMethod) return 0;
           if (bill.data?.status === 'cancelled') return 0;
-          if (bill.paymentMethod === 'Credit' || bill.paymentMethod === 'Udhar' || bill.paymentMethod === 'Unpaid') {
+          if (bill.paymentMethod === 'Credit' || bill.paymentMethod === 'Udhar') {
             return bill.total;
           }
           if (bill.paymentMethod.startsWith('Split')) {

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useLiveQuery, db, rescueBillItems, DBBill, recordCustomerCredit, revertCustomerCreditForBill, normalizePhone } from '../db';
+import { useLiveQuery, db, rescueBillItems, DBBill, recordCustomerCredit, revertCustomerCreditForBill, checkCustomerCreditLimit, normalizePhone } from '../db';
 import { OrderItem } from '../types';
 import { TrendingUp, ShoppingBag, Calculator, Eye, EyeOff, X, Printer, Download, Tag, Award, Clock, UserPlus, CheckCircle2, XCircle } from 'lucide-react';
 import { ThermalPrinter } from '../printer';
@@ -183,9 +183,15 @@ export default function Dashboard() {
         totalUnpaid += b.total;
       } else if (b.paymentMethod.startsWith('Split')) {
         const creditMatch = b.paymentMethod.match(/Credit:\s*₹?([\d.]+)/);
+        const unpaidMatch = b.paymentMethod.match(/Unpaid:\s*₹?([\d.]+)/);
         if (creditMatch && creditMatch[1]) {
            const amt = parseFloat(creditMatch[1]);
            totalCredit += amt;
+           totalUnpaid += amt;
+        }
+        if (unpaidMatch && unpaidMatch[1]) {
+           const amt = parseFloat(unpaidMatch[1]);
+           totalUnpaidOnly += amt;
            totalUnpaid += amt;
         }
       }
@@ -330,6 +336,15 @@ export default function Dashboard() {
     const newCreditAmount = getCreditAmountFromMethod(finalMethod, editingPaymentBill.total);
 
     try {
+      if (newCreditAmount > oldCreditAmount && phone) {
+        const extraCredit = newCreditAmount - oldCreditAmount;
+        const limitCheck = await checkCustomerCreditLimit(phone, extraCredit);
+        if (!limitCheck.allowed) {
+          showToast(limitCheck.errorMessage || 'Credit limit exceeded!', 'error');
+          return;
+        }
+      }
+
       await db.bills.update(editingPaymentBill.id, { 
         paymentMethod: finalMethod,
         customerName: name || editingPaymentBill.customerName,
