@@ -33,11 +33,29 @@ export const processSyncQueue = async () => {
   // No-op in pure online mode
 };
 
-export const pullTable = async (tableName: string, userId: string) => {
-  if (!supabase || !userId) return;
+const activeTablePulls = new Map<string, Promise<boolean>>();
+let activeFullPull: Promise<void> | null = null;
+let initializedUserId: string | null = null;
+let initInFlightUserId: string | null = null;
+let lastSyncActivityAt = 0;
+
+// Track Realtime channel health so fallback polling stays lightweight when Realtime is active
+const subscribedChannels = new Set<string>();
+const isRealtimeHealthy = (): boolean => realtimeSetup && subscribedChannels.size > 0;
+
+export const pullTable = async (tableName: string, userId: string): Promise<boolean> => {
+  if (!supabase || !userId) return false;
+
+  const inflightKey = `${userId}:${tableName}`;
+  const existingPull = activeTablePulls.get(inflightKey);
+  if (existingPull) {
+    return existingPull;
+  }
+
+  const runPull = async (): Promise<boolean> => {
   try {
     const tableMapping = getTable(tableName);
-    if (!tableMapping || tableMapping.onlineOnly) return;
+    if (!tableMapping || tableMapping.onlineOnly) return true;
 
     const largeTables = ['bills', 'stock_transactions', 'customer_transactions', 'expenses', 'kds_orders', 'staff_attendance', 'staff_advances'];
     const isLargeTable = largeTables.includes(tableName);
@@ -56,7 +74,7 @@ export const pullTable = async (tableName: string, userId: string) => {
     let hasError = false;
 
     while (true) {
-      let query = supabase.from(tableName).select('*').eq('app_user_id', userId);
+      let query = supabase!.from(tableName).select('*').eq('app_user_id', userId);
       if (lastSync) {
         query = query.gt('updated_at', lastSync);
       }
@@ -78,8 +96,10 @@ export const pullTable = async (tableName: string, userId: string) => {
     }
 
     if (hasError) {
-      return;
+      return false;
     }
+
+    lastSyncActivityAt = Date.now();
 
     if (isLargeTable) {
       let maxUpdatedAt = lastSync;
@@ -97,7 +117,7 @@ export const pullTable = async (tableName: string, userId: string) => {
           await localDb.table(tableName).clear();
         }
       }
-      return;
+      return true;
     }
 
     const records = allRows.map(r => tableMapping.fromRow(r));
@@ -131,9 +151,18 @@ export const pullTable = async (tableName: string, userId: string) => {
     });
 
     notifyGlobalChange(tableName);
+    return true;
   } catch (err) {
     console.error(`[pullTable] Fatal error in table ${tableName}:`, err);
+    return false;
+  } finally {
+    activeTablePulls.delete(inflightKey);
   }
+  };
+
+  const promise = runPull();
+  activeTablePulls.set(inflightKey, promise);
+  return promise;
 };
 
 // ── Staff Local-to-Cloud Sync Helper ──────────────────────────────────────────
@@ -186,10 +215,14 @@ export const syncLocalStaffToSupabase = async (userId?: string) => {
   }
 };
 
-export const pullFromSupabase = async () => {
+export const pullFromSupabase = async (skipTables: string[] = []) => {
   if (!supabase || !navigator.onLine) return;
   const userId = getUserId();
   if (!userId) return;
+
+  if (activeFullPull) {
+    return activeFullPull;
+  }
 
   const tables = [
     'restaurant_profile',
@@ -208,11 +241,20 @@ export const pullFromSupabase = async () => {
     'staff',
     'staff_attendance',
     'staff_advances'
-  ];
+  ].filter(t => !skipTables.includes(t));
 
-  for (const tableName of tables) {
-    await pullTable(tableName, userId);
-  }
+  activeFullPull = (async () => {
+    try {
+      for (const tableName of tables) {
+        if (!navigator.onLine) break;
+        await pullTable(tableName, userId);
+      }
+    } finally {
+      activeFullPull = null;
+    }
+  })();
+
+  return activeFullPull;
 };
 
 let pullTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -233,34 +275,116 @@ export const triggerSync = () => {
   // No-op in pure online mode
 };
 
-let autoPollInterval: ReturnType<typeof setInterval> | null = null;
+// Adaptive polling configuration: longer interval when Realtime is healthy, exponential backoff on failures
+export const POLL_INTERVAL_REALTIME_MS = 3 * 60 * 1000; // 3 minutes fallback when Realtime is active
+export const POLL_INTERVAL_FALLBACK_MS = 60 * 1000;     // 60 seconds when Realtime is disconnected
+export const MAX_POLL_BACKOFF_MS = 10 * 60 * 1000;      // Cap backoff at 10 minutes
+const VISIBILITY_RESYNC_STALE_MS = 60 * 1000;
+
+export const computeNextPollDelayMs = (realtimeHealthy: boolean, consecutiveErrors: number): number => {
+  const base = realtimeHealthy ? POLL_INTERVAL_REALTIME_MS : POLL_INTERVAL_FALLBACK_MS;
+  if (consecutiveErrors <= 0) return base;
+  return Math.min(MAX_POLL_BACKOFF_MS, base * Math.pow(2, Math.min(consecutiveErrors, 4)));
+};
+
+let autoPollTimeout: ReturnType<typeof setTimeout> | null = null;
+let autoPollUserId: string | null = null;
+let isAutoPolling = false;
+let consecutivePollErrors = 0;
+let autoPollCycle = 0;
+let visibilityListener: (() => void) | null = null;
+
+const runCriticalPoll = async (userId: string, includeFullTables: boolean): Promise<boolean> => {
+  if (!navigator.onLine || !supabase || isAutoPolling) return true;
+  isAutoPolling = true;
+  try {
+    // bills & customer_transactions use incremental updated_at sync;
+    // customers & active_orders pull full table so run them less frequently when Realtime is healthy
+    const tablesToPull = includeFullTables
+      ? ['bills', 'customers', 'customer_transactions', 'active_orders']
+      : ['bills', 'customer_transactions'];
+
+    let allSucceeded = true;
+    for (const table of tablesToPull) {
+      if (!navigator.onLine) break;
+      const ok = await pullTable(table, userId);
+      if (!ok) {
+        allSucceeded = false;
+        // Stop immediately on error so we don't keep hitting an unhealthy/restarting PostgREST instance
+        break;
+      }
+    }
+    return allSucceeded;
+  } catch (err) {
+    logger.warn('[AutoPoll] Pull failed silently:', err);
+    return false;
+  } finally {
+    isAutoPolling = false;
+  }
+};
+
+const scheduleNextAutoPoll = () => {
+  if (!autoPollUserId || !supabase) return;
+  if (autoPollTimeout) clearTimeout(autoPollTimeout);
+
+  const delay = computeNextPollDelayMs(isRealtimeHealthy(), consecutivePollErrors);
+  autoPollTimeout = setTimeout(async () => {
+    const uid = autoPollUserId;
+    if (!uid || !supabase) return;
+
+    // Skip polling while tab is hidden to avoid background API load
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      scheduleNextAutoPoll();
+      return;
+    }
+
+    autoPollCycle++;
+    const includeFullTables = !isRealtimeHealthy() || autoPollCycle % 2 === 0;
+    const ok = await runCriticalPoll(uid, includeFullTables);
+    consecutivePollErrors = ok ? 0 : consecutivePollErrors + 1;
+    scheduleNextAutoPoll();
+  }, delay);
+};
 
 export const startAutoPoll = (userId: string) => {
-  if (autoPollInterval) return; // Already running
   if (!supabase || !userId) return;
+  if (autoPollUserId === userId && autoPollTimeout) return; // Already running for this user
 
-  // Critical tables that need to stay in sync across devices
-  const criticalTables = ['bills', 'customers', 'customer_transactions', 'active_orders'];
+  stopAutoPoll();
+  autoPollUserId = userId;
+  consecutivePollErrors = 0;
+  autoPollCycle = 0;
 
-  autoPollInterval = setInterval(async () => {
-    if (!navigator.onLine || !supabase) return;
-    try {
-      for (const table of criticalTables) {
-        await pullTable(table, userId);
+  if (typeof document !== 'undefined') {
+    visibilityListener = () => {
+      if (document.visibilityState === 'visible' && autoPollUserId) {
+        const elapsed = Date.now() - lastSyncActivityAt;
+        if (elapsed >= VISIBILITY_RESYNC_STALE_MS && navigator.onLine) {
+          runCriticalPoll(autoPollUserId, true).then(ok => {
+            consecutivePollErrors = ok ? 0 : consecutivePollErrors + 1;
+          });
+        }
       }
-    } catch (err) {
-      // Silent — do not disrupt billing
-      logger.warn('[AutoPoll] Pull failed silently:', err);
-    }
-  }, 30000); // Every 30 seconds
+    };
+    document.addEventListener('visibilitychange', visibilityListener);
+  }
 
-  logger.log('[AutoPoll] Started for userId:', userId);
+  scheduleNextAutoPoll();
+  logger.log('[AutoPoll] Started adaptive polling for userId:', userId);
 };
 
 export const stopAutoPoll = () => {
-  if (autoPollInterval) {
-    clearInterval(autoPollInterval);
-    autoPollInterval = null;
+  if (autoPollTimeout) {
+    clearTimeout(autoPollTimeout);
+    autoPollTimeout = null;
+  }
+  if (visibilityListener && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', visibilityListener);
+    visibilityListener = null;
+  }
+  if (autoPollUserId) {
+    autoPollUserId = null;
+    consecutivePollErrors = 0;
     logger.log('[AutoPoll] Stopped');
   }
 };
@@ -362,7 +486,13 @@ export const setupRealtime = (userId: string) => {
           console.error(`[Realtime] Error applying change to table ${table}:`, err);
         }
       })
-      .subscribe();
+      .subscribe((status: string) => {
+        if (status === 'SUBSCRIBED') {
+          subscribedChannels.add(table);
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          subscribedChannels.delete(table);
+        }
+      });
   });
   logger.log('[Realtime] Subscriptions started for', userId);
 };
@@ -376,6 +506,9 @@ export const cleanupRealtime = async () => {
     }
   }
   realtimeSetup = false;
+  subscribedChannels.clear();
+  initializedUserId = null;
+  initInFlightUserId = null;
   stopAutoPoll(); // Also stop the background polling
   stopPrintQueueProcessor();
   logger.log('[Realtime] Subscriptions cleaned up');
@@ -395,21 +528,27 @@ export const initDb = async () => {
   const userId = getUserId();
   if (!userId || !supabase) return;
 
-  setupRealtime(userId);
-  startAutoPoll(userId); // Fallback polling every 30s for cross-device sync
-  startPrintQueueProcessor();
-
-  // Priority pull profile and settings to verify subscription status immediately
-  if (navigator.onLine) {
-    try {
-      await pullTable('restaurant_profile', userId);
-      await pullTable('restaurant_settings', userId);
-    } catch (e) {
-      console.error('[DB] Priority sync failed:', e);
-    }
-    // Trigger pull for remaining tables in the background
-    pullFromSupabase();
+  if (initializedUserId === userId || initInFlightUserId === userId) {
+    return;
   }
+  initInFlightUserId = userId;
+
+  try {
+    setupRealtime(userId);
+    startAutoPoll(userId); // Adaptive fallback polling for cross-device sync
+    startPrintQueueProcessor();
+
+    // Priority pull profile and settings to verify subscription status immediately
+    if (navigator.onLine) {
+      try {
+        await pullTable('restaurant_profile', userId);
+        await pullTable('restaurant_settings', userId);
+      } catch (e) {
+        console.error('[DB] Priority sync failed:', e);
+      }
+      // Trigger pull for remaining tables in the background (skip already-pulled profile & settings)
+      pullFromSupabase(['restaurant_profile', 'restaurant_settings']);
+    }
 
   // Check if local Dexie data migration to Supabase is needed
   const migrated = localStorage.getItem('dexie_migrated_to_supabase_v3');
@@ -587,5 +726,9 @@ export const initDb = async () => {
     if (newOrders.length > 0) await db.activeOrders.bulkPut(newOrders);
   }
 
-  logger.log('[DB] Supabase online database ready for:', userId);
+    logger.log('[DB] Supabase online database ready for:', userId);
+    initializedUserId = userId;
+  } finally {
+    initInFlightUserId = null;
+  }
 };

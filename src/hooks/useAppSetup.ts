@@ -226,7 +226,8 @@ export function useAppSetup() {
   // --- Global announcement polling ---
   useEffect(() => {
     const fetchAnnouncement = async () => {
-      if (!supabase) return;
+      if (!supabase || !navigator.onLine) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       try {
         const { data, error } = await supabase
           .from('settings')
@@ -244,21 +245,22 @@ export function useAppSetup() {
       }
     };
     fetchAnnouncement();
-    const interval = setInterval(fetchAnnouncement, 2 * 60 * 1000);
+    const interval = setInterval(fetchAnnouncement, 10 * 60 * 1000);
     return () => clearInterval(interval);
   }, []);
 
   // --- DB init and realtime setup ---
   useEffect(() => {
-    if (user) {
+    const userId = user?.id;
+    if (userId) {
       const setup = async () => {
         await initDb();
-        if (user.id) setupRealtime(user.id);
+        setupRealtime(userId);
         fetchFestivalDiscountFromServer().catch(() => {});
       };
       setup();
     }
-  }, [user]);
+  }, [user?.id]);
 
   // --- Printer toast helper ---
   const showPrinterToast = (type: PrinterToastType, message: string) => {
