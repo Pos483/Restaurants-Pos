@@ -538,16 +538,18 @@ export const initDb = async () => {
     startAutoPoll(userId); // Adaptive fallback polling for cross-device sync
     startPrintQueueProcessor();
 
-    // Priority pull profile and settings to verify subscription status immediately
+    // Priority pull profile, settings, and active_orders so Dine-In tables are immediately ready
+    let activeOrdersPulled = false;
     if (navigator.onLine) {
       try {
         await pullTable('restaurant_profile', userId);
         await pullTable('restaurant_settings', userId);
+        activeOrdersPulled = await pullTable('active_orders', userId);
       } catch (e) {
         console.error('[DB] Priority sync failed:', e);
       }
-      // Trigger pull for remaining tables in the background (skip already-pulled profile & settings)
-      pullFromSupabase(['restaurant_profile', 'restaurant_settings']);
+      // Trigger pull for remaining tables in the background (skip already-pulled priority tables)
+      pullFromSupabase(['restaurant_profile', 'restaurant_settings', 'active_orders']);
     }
 
   // Check if local Dexie data migration to Supabase is needed
@@ -714,20 +716,26 @@ export const initDb = async () => {
     });
   }
 
-  // Create 20 tables if not present
-  const tablesCount = await db.activeOrders.count();
-  if (tablesCount < 20) {
-    const existingTables = await db.activeOrders.toArray();
-    const existingIds = new Set(existingTables.map(t => t.id));
-    const newOrders = [];
-    for (let i = 1; i <= 20; i++) {
-      if (!existingIds.has(i)) newOrders.push({ id: i, status: 'available' as const, orders: [] });
+  // Create 20 tables if not present (only after active_orders pull succeeded or if Dexie is empty)
+  try {
+    const tablesCount = await db.activeOrders.count();
+    if (tablesCount < 20) {
+      const existingTables = await db.activeOrders.toArray();
+      const existingIds = new Set(existingTables.map(t => t.id));
+      const newOrders = [];
+      for (let i = 1; i <= 20; i++) {
+        if (!existingIds.has(i)) newOrders.push({ id: i, status: 'available' as const, orders: [] });
+      }
+      if (newOrders.length > 0) await db.activeOrders.bulkPut(newOrders);
     }
-    if (newOrders.length > 0) await db.activeOrders.bulkPut(newOrders);
+  } catch (e) {
+    console.error('[DB] Failed to ensure default tables:', e);
   }
 
     logger.log('[DB] Supabase online database ready for:', userId);
-    initializedUserId = userId;
+    if (activeOrdersPulled || !navigator.onLine) {
+      initializedUserId = userId;
+    }
   } finally {
     initInFlightUserId = null;
   }

@@ -20,7 +20,7 @@ interface Props {
   onSelectTable: (id: number | null) => void;
   onUpdateOrder: (tableId: number, orders: OrderItem[]) => void;
   onPlaceOrder: (tableId: number, orders?: OrderItem[]) => void | Promise<void>;
-  onSettleBill: (tableId: number, paymentMethod: string) => void;
+  onSettleBill: (tableId: number, paymentMethod: string) => void | Promise<void>;
 }
 
 export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUpdateOrder, onPlaceOrder, onSettleBill }: Props) {
@@ -91,6 +91,14 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         localStorage.removeItem(`table_active_cart_${tableId}`);
       }
     } catch (_) { }
+  };
+
+  const cancelPendingUpdate = () => {
+    if (debouncedUpdateRef.current) {
+      clearTimeout(debouncedUpdateRef.current);
+      debouncedUpdateRef.current = null;
+    }
+    pendingUpdateRef.current = null;
   };
 
   const flushPendingUpdate = () => {
@@ -185,7 +193,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         setDiscountReason(discReason || '');
       }
     } else if (table) {
-      if (isUnmergingRef.current || pendingUpdateRef.current) return;
+      if (isUnmergingRef.current || pendingUpdateRef.current || isSettleInProgress.current) return;
 
       const remoteOrders: OrderItem[] = Array.isArray(table.orders) ? table.orders : [];
       const localStr = JSON.stringify(localOrders.map(o => ({ id: o.menuItem?.id || o.name, q: o.quantity })));
@@ -682,7 +690,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   const isMerged = effectiveMergedIds.length > 0;
 
   const handlePrintAndSettle = async (shouldPrint: boolean = true) => {
-    flushPendingUpdate();
+    cancelPendingUpdate();
     if (paymentMethod === 'Credit' && (!customerName.trim() || !customerPhone.trim())) {
       showToast('Customer name and phone number are required for Credit (Udhar) bills!', 'error');
       setShowCustomer(true);
@@ -801,6 +809,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         }
       }
 
+      await onSettleBill(table.id, paymentMethod);
       setSettledBillData({ total: finalTotal, billNumber: currentSeq, tableLabel: String(billTableId) });
       try {
         localStorage.removeItem(`table_merged_meta_${table.id}`);
@@ -809,15 +818,15 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
       } catch (_) { }
       trackEvent('settle_bill', 'billing', paymentMethod, finalTotal);
 
-      onSettleBill(table.id, paymentMethod);
+      lastSavedOrdersStrRef.current = '[]';
       setLocalOrders([]);
       setDiscountAmount('');
       setCustomerName('');
       setCustomerPhone('');
       setPaymentMethod('Cash');
-    } catch (error) {
+    } catch (error: any) {
       console.error('Print/Settle Error:', error);
-      showToast('Settlement failed. Please try again.', 'error');
+      showToast(error?.message || 'Settlement failed. Please try again.', 'error');
     } finally {
       isSettleInProgress.current = false;
       setIsPrinting(false);
@@ -825,7 +834,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   };
 
   const handleSaveToKdsOnly = async () => {
-    flushPendingUpdate();
+    cancelPendingUpdate();
     if (!pendingKdsData) return;
     if (isPrintingRef.current) return;
     isPrintingRef.current = true;
@@ -870,7 +879,7 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   };
 
   const handlePrintKOT = async () => {
-    flushPendingUpdate();
+    cancelPendingUpdate();
     if (localOrders.length === 0 || isPrintingRef.current) return;
 
     // Pre-check item quantity limit
@@ -961,14 +970,16 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
   };
 
   const handleUpdateOrPlaceOrder = async () => {
-    flushPendingUpdate();
+    cancelPendingUpdate();
     if (localOrders.length === 0 || isPrinting) return;
     try {
+      lastSavedOrdersStrRef.current = JSON.stringify(localOrders.map(o => ({ id: o.menuItem?.id || o.name, q: o.quantity })));
+      syncActiveCartToStorage(table.id, localOrders);
       await onPlaceOrder(table.id, localOrders);
       showToast(table.status === 'occupied' ? 'Order updated successfully!' : 'Order placed successfully!', 'success');
-    } catch (e) {
+    } catch (e: any) {
       console.error('Failed to place/update order:', e);
-      showToast('Failed to save order', 'error');
+      showToast(e?.message || 'Failed to save order', 'error');
     }
   };
 
@@ -1632,6 +1643,8 @@ export default function OrderMenu({ tables, selectedTableId, onSelectTable, onUp
         title="Clear Order"
         message="Are you sure you want to clear the entire order for this table?"
         onConfirm={async () => {
+          cancelPendingUpdate();
+          lastSavedOrdersStrRef.current = '[]';
           setLocalOrders([]);
           setDiscountAmount('');
           setDiscountType('amount');

@@ -127,7 +127,11 @@ export class HybridTable<T extends BaseDBRecord> {
       }
 
       if (stringKeysToDelete.length > 0) {
-        Promise.all(stringKeysToDelete.map(k => this.dexieTable.delete(k))).catch(() => {});
+        const recordsToEnsure = Array.from(tableMap.values());
+        Promise.all([
+          ...recordsToEnsure.map(rec => this.dexieTable.put(rec)),
+          ...stringKeysToDelete.map(k => this.dexieTable.delete(k)),
+        ]).catch(() => {});
       }
 
       return Array.from(tableMap.values());
@@ -351,9 +355,15 @@ export class HybridTable<T extends BaseDBRecord> {
   }
 
   async update(id: string | number, changes: Partial<T>, skipSync: boolean = false): Promise<string | number> {
+    let migratedFromStringKey = false;
+    let stringRecord: T | undefined;
     if (this.tableName === 'active_orders') {
       id = Number(id);
-      await this.dexieTable.delete(String(id)).catch(() => {});
+      stringRecord = await this.dexieTable.get(String(id)).catch(() => undefined);
+      if (stringRecord) {
+        migratedFromStringKey = true;
+        await this.dexieTable.delete(String(id)).catch(() => {});
+      }
       if ((changes as any).discountAmount !== undefined) {
         try {
           if ((changes as any).discountAmount) {
@@ -401,25 +411,59 @@ export class HybridTable<T extends BaseDBRecord> {
       return 1;
     }
 
-    const previousRecord = await this.dexieTable.get(id);
+    let previousRecord = await this.dexieTable.get(id);
+    if (!previousRecord && migratedFromStringKey && stringRecord) {
+      previousRecord = { ...stringRecord, id } as T;
+    }
+    let hadLocalRecord = Boolean(previousRecord);
+
+    // Recover missing active_orders record from server or safe default instead of failing locally
+    if (!previousRecord && this.tableName === 'active_orders') {
+      const uid = getUserId();
+      if (supabase && navigator.onLine && uid) {
+        try {
+          const { data } = await supabase
+            .from('active_orders')
+            .select('*')
+            .eq('app_user_id', uid)
+            .eq('id', Number(id))
+            .maybeSingle();
+          if (data) {
+            previousRecord = this.fromRow(data);
+          }
+        } catch (_) {}
+      }
+      if (!previousRecord) {
+        previousRecord = { id: Number(id), status: 'available', orders: [] } as unknown as T;
+      }
+    }
+
     if (!previousRecord) throw new Error('Record not found locally');
-    const updatedRecord = { ...previousRecord, ...changes };
+    const updatedRecord = { ...previousRecord, ...changes, id } as T;
 
     // 1. Save locally in Dexie first (to prevent double printing on Supabase Realtime echo)
-    await this.dexieTable.update(id, changes as any);
+    await this.dexieTable.put(updatedRecord);
     notifyGlobalChange(this.tableName);
 
     if (!skipSync) {
       if (!supabase || !navigator.onLine) {
         // Rollback local update
-        await this.dexieTable.put(previousRecord);
+        if (hadLocalRecord) {
+          await this.dexieTable.put(previousRecord);
+        } else {
+          await this.dexieTable.delete(id);
+        }
         notifyGlobalChange(this.tableName);
         throw new Error("Internet disconnect hai ya server unavailable hai.");
       }
       const userId = getUserId();
       if (!userId) {
         // Rollback local update
-        await this.dexieTable.put(previousRecord);
+        if (hadLocalRecord) {
+          await this.dexieTable.put(previousRecord);
+        } else {
+          await this.dexieTable.delete(id);
+        }
         notifyGlobalChange(this.tableName);
         throw new Error("No user is logged in. Cannot write to server.");
       }
@@ -439,7 +483,11 @@ export class HybridTable<T extends BaseDBRecord> {
       }
       if (error) {
         // Rollback local update on failure
-        await this.dexieTable.put(previousRecord);
+        if (hadLocalRecord) {
+          await this.dexieTable.put(previousRecord);
+        } else {
+          await this.dexieTable.delete(id);
+        }
         notifyGlobalChange(this.tableName);
 
         const errMsg = error.message || '';
@@ -858,7 +906,7 @@ const getSavedMergedMeta = (tableId: number | string) => {
 
 const activeOrdersTable = new HybridTable<Table>(
   'active_orders',
-  (o, uid) => ({ app_user_id: uid, id: Number(o.id), status: o.status, orders: o.orders ?? [], table_pin: o.tablePin ?? null, customer_name: o.customerName ?? null, customer_phone: o.customerPhone ?? null, updated_at: new Date().toISOString() }),
+  (o, uid) => ({ app_user_id: uid, id: Number(o.id), status: o.status || 'available', orders: o.orders ?? [], table_pin: o.tablePin ?? null, customer_name: o.customerName ?? null, customer_phone: o.customerPhone ?? null, updated_at: new Date().toISOString() }),
   (r) => {
     const meta = getSavedMergedMeta(r.id);
     const discMeta = getSavedDiscountMeta(r.id);

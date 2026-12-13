@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense, useMemo } from 'react';
+import { useState, useEffect, useRef, lazy, Suspense, useMemo } from 'react';
 import { useApp } from './contexts/AppContext';
 import { useTheme } from './contexts/ThemeContext';
 import { useLiveQuery, db } from './db';
@@ -128,16 +128,21 @@ export default function App() {
     return Array.from(map.values()).sort((a, b) => a.id - b.id);
   }, [rawTables]);
 
+  const pinUpdateInFlightRef = useRef<Set<number>>(new Set());
+
   // Automatically assign a random 3-digit PIN to any table that doesn't have one
   useEffect(() => {
     tables.forEach(async (t) => {
-      if (!t.tablePin) {
+      if (!t.tablePin && !pinUpdateInFlightRef.current.has(t.id)) {
+        pinUpdateInFlightRef.current.add(t.id);
         try {
           await db.activeOrders.update(t.id, {
             tablePin: Math.floor(100 + Math.random() * 900).toString()
           });
         } catch (e) {
           console.error('Failed to set table pin:', e);
+        } finally {
+          pinUpdateInFlightRef.current.delete(t.id);
         }
       }
     });
@@ -167,7 +172,7 @@ export default function App() {
       setActiveTab('tables');
     } catch (err: any) {
       console.error('Failed to place order:', err);
-      showToast(err?.message || '⚠️ Failed to place order.', 'error');
+      throw err;
     }
   };
 
@@ -206,19 +211,18 @@ export default function App() {
         discountReason: undefined
       });
       if (!result) {
-        console.error('Settle bill: update returned falsy — bill may not have been saved.');
-        showToast('⚠️ Bill settlement failed. Table status could not be updated.', 'error');
+        throw new Error('Bill settlement failed. Table status could not be updated.');
       }
     } catch (err: any) {
       console.error('Failed to settle bill:', err);
-      showToast(err?.message || '⚠️ An error occurred while settling the bill.', 'error');
       if (err?.message?.includes('RATE_LIMIT_EXCEEDED') && user?.id) {
         await handleRateLimitError();
-        return;
+        throw err;
       }
       if (err?.message?.includes('ACCOUNT_BLOCKED') && user?.id) {
         await checkBlockStatus(user.id);
       }
+      throw err;
     }
   };
 
